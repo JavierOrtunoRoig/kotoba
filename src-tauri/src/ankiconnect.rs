@@ -48,7 +48,7 @@ fn check_at(url: &str) -> Result<ConnectionStatus, String> {
 }
 
 pub fn check() -> Result<ConnectionStatus, String> {
-    check_at("http://127.0.0.1:8765")
+    check_at(&crate::ankideck::endpoint())
 }
 
 #[cfg(test)]

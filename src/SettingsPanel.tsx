@@ -64,6 +64,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [connection, setConnection] = useState<string | null>(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const [ankiProfile, setAnkiProfile] = useState<string | null>(null);
+  const [pendingAnkiProfile, setPendingAnkiProfile] = useState<string | null>(null);
   const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
   const [ankiDeck, setAnkiDeck] = useState("");
   const [savedAnki, setSavedAnki] = useState<{ profile: string; deck: string } | null>(null);
@@ -85,21 +86,16 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   async function chooseAnkiProfile() {
     setCheckingConnection(true);
     setAnkiMessage("");
+    setPendingAnkiProfile(null);
+    setAnkiProfile(null);
+    setAnkiDecks([]);
     try {
       const result = await api.checkAnkiConnect();
       if (!result.profile) throw new Error(t("No se puede identificar el perfil activo."));
       if (savedAnki && savedAnki.profile !== result.profile) {
         throw new Error(t("El perfil activo no coincide con el perfil guardado. La importación está bloqueada."));
       }
-      const confirmed = await ask(t("¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.", { profile: result.profile }), {
-        title: t("Confirmar perfil de Anki"), kind: "warning", okLabel: t("Confirmar"), cancelLabel: t("Cancelar"),
-      });
-      if (!confirmed) return;
-      const decks = await api.ankiDecks(result.profile);
-      setAnkiProfile(result.profile);
-      setAnkiDecks(decks);
-      setAnkiDeck(savedAnki && decks.includes(savedAnki.deck) ? savedAnki.deck : "");
-      setConnection(t("Conectado. Perfil activo: {profile}.", { profile: result.profile }));
+      setPendingAnkiProfile(result.profile);
     } catch (error) {
       setAnkiProfile(null);
       setAnkiDecks([]);
@@ -107,6 +103,21 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     } finally {
       setCheckingConnection(false);
     }
+  }
+
+  async function confirmAnkiProfile() {
+    if (!pendingAnkiProfile) return;
+    setCheckingConnection(true);
+    try {
+      const decks = await api.ankiDecks(pendingAnkiProfile);
+      setAnkiProfile(pendingAnkiProfile);
+      setAnkiDecks(decks);
+      setAnkiDeck(savedAnki && decks.includes(savedAnki.deck) ? savedAnki.deck : "");
+      setConnection(t("Conectado. Perfil activo: {profile}.", { profile: pendingAnkiProfile }));
+      setPendingAnkiProfile(null);
+    } catch (error) {
+      setAnkiMessage(String(error));
+    } finally { setCheckingConnection(false); }
   }
 
   async function inspectAnki() {
@@ -284,7 +295,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       try {
         const summary = await api.importAnkiDeck(ankiProfile, ankiDeck, inspection, mapping);
         setSavedAnki({ profile: ankiProfile, deck: ankiDeck });
-        setAnkiMessage(t("Importadas {words} palabras; omitidas {skipped} coincidencias existentes o ambiguas. Para vincularlas será necesario el flujo de reemplazo.", { words: summary.items_inserted, skipped: summary.items_merged }));
+        const warnings = summary.warnings.flatMap((warning) => {
+          if (warning === "Existing or ambiguous words were skipped. Linking them requires the replacement flow.") return [];
+          if (warning === "Audio is not imported yet.") return [t("El audio aún no se importa.")];
+          const missing = /^(\d+) notes were skipped because they have no reading or meaning\.$/.exec(warning);
+          return [missing ? t("Se omitieron {count} notas sin lectura o significado.", { count: missing[1] }) : warning];
+        });
+        setAnkiMessage([t("Importadas {words} palabras; omitidas {skipped} coincidencias existentes o ambiguas. Para vincularlas será necesario el flujo de reemplazo.", { words: summary.items_inserted, skipped: summary.items_merged }), ...warnings].join(" "));
         setInspection(null);
         setAnkiInspection(false);
         await onChanged();
@@ -445,13 +462,18 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         <div className="field">
           <div><div className="field-label">{t("Activar AnkiConnect")}</div>
             <div className="field-desc">{t("La importación es manual y mantiene el progreso de Anki independiente.")}</div></div>
-          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
+          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setPendingAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
         </div>
         <div className="field">
           <div role="status">{connection}</div>
           <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
         {settings.ankiconnect_enabled && !boot.settings.ankiconnect_enabled && <p className="muted small">{t("Guarda los ajustes para conectar.")}</p>}
+        {pendingAnkiProfile && <div role="group" aria-label={t("Confirmar perfil de Anki")}>
+          <p>{t("¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.", { profile: pendingAnkiProfile })}</p>
+          <button type="button" disabled={checkingConnection} onClick={() => void confirmAnkiProfile()}>{t("Confirmar")}</button>{" "}
+          <button type="button" disabled={checkingConnection} onClick={() => setPendingAnkiProfile(null)}>{t("Cancelar")}</button>
+        </div>}
         {savedAnki && <p className="muted small">{t("Mazo guardado: {deck} · Perfil: {profile}", savedAnki)}</p>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>

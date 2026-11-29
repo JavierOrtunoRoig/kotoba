@@ -185,11 +185,7 @@ pub fn import_apkg(
         let uid = non_empty(uid_raw.to_string())
             .unwrap_or_else(|| format!("{deck_name}::{}", note.id));
 
-        let is_pattern = reading.contains('〜')
-            || reading.contains('+')
-            || meaning.contains("...")
-            || meaning.contains('…');
-        let irregular = reading.contains('*');
+        let (is_pattern, irregular) = classify_word(&reading, &meaning);
 
         let audio_file = match audio_raw
             .and_then(sound_name)
@@ -403,6 +399,13 @@ fn non_empty(value: String) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+pub(crate) fn classify_word(reading: &str, meaning: &str) -> (bool, bool) {
+    (
+        reading.contains('〜') || reading.contains('+') || meaning.contains("...") || meaning.contains('…'),
+        reading.contains('*'),
+    )
 }
 
 fn mapped_value<'a>(values: &[&'a str], index: Option<usize>) -> Option<&'a str> {
@@ -930,11 +933,7 @@ pub fn import_txt(
             .filter(|value| !value.is_empty())
             .unwrap_or_default();
 
-        let is_pattern = reading.contains('〜')
-            || reading.contains('+')
-            || meaning.contains("...")
-            || meaning.contains('…');
-        let irregular = reading.contains('*');
+        let (is_pattern, irregular) = classify_word(&reading, &meaning);
         let dedup_key = format!(
             "{}|{}",
             text::normalize_key(&reading),

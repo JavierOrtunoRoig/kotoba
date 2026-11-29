@@ -16,6 +16,14 @@ use std::{
 const URL: &str = "http://127.0.0.1:8765";
 const CONFIG_KEY: &str = "ankiconnect_import";
 
+pub(crate) fn endpoint() -> String {
+    #[cfg(feature = "tauri-plugin-wdio")]
+    if let Ok(url) = std::env::var("KOTOBA_E2E_ANKI_URL") {
+        return url;
+    }
+    URL.into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Selection {
     pub profile: String,
@@ -56,7 +64,7 @@ struct Note {
     fields: BTreeMap<String, Field>,
 }
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     notes: Vec<Note>,
     decks: BTreeMap<i64, String>,
     model_ids: BTreeMap<String, i64>,
@@ -281,41 +289,41 @@ pub fn load_selection(conn: &Connection) -> Result<Option<Selection>> {
 }
 
 pub fn decks(profile: &str) -> Result<Vec<String>> {
-    let client = Client::new(URL)?;
+    let client = Client::new(&endpoint())?;
     client.require_profile(profile)?;
     let decks = client.decks()?;
     client.require_profile(profile)?;
     Ok(decks)
 }
 
-pub fn inspect(conn: &Connection, profile: &str, deck: &str) -> Result<ImportInspection> {
-    inspect_at(conn, URL, profile, deck)
+pub fn fetch(profile: &str, deck: &str) -> Result<Snapshot> {
+    Client::new(&endpoint())?.snapshot(profile, deck)
 }
 
+#[cfg(test)]
 fn inspect_at(conn: &Connection, url: &str, profile: &str, deck: &str) -> Result<ImportInspection> {
+    let snapshot = Client::new(url)?.snapshot(profile, deck)?;
+    inspect(conn, profile, deck, &snapshot)
+}
+
+pub fn inspect(
+    conn: &Connection,
+    profile: &str,
+    deck: &str,
+    snapshot: &Snapshot,
+) -> Result<ImportInspection> {
     let saved = load_selection(conn)?;
     if saved.as_ref().is_some_and(|s| s.profile != profile) {
         bail!("A different Anki profile is already connected");
     }
-    let snapshot = Client::new(url)?.snapshot(profile, deck)?;
-    inspect_snapshot(&snapshot, deck, saved.as_ref())
+    inspect_snapshot(snapshot, deck, saved.as_ref())
 }
 
 pub fn import(
     conn: &mut Connection,
     profile: &str,
     deck: &str,
-    inspection: &ImportInspection,
-    mapping: &ImportMapping,
-) -> Result<ImportSummary> {
-    import_at(conn, URL, profile, deck, inspection, mapping)
-}
-
-fn import_at(
-    conn: &mut Connection,
-    url: &str,
-    profile: &str,
-    deck: &str,
+    snapshot: &Snapshot,
     inspection: &ImportInspection,
     mapping: &ImportMapping,
 ) -> Result<ImportSummary> {
@@ -323,8 +331,7 @@ fn import_at(
     if saved.as_ref().is_some_and(|s| s.profile != profile) {
         bail!("A different Anki profile is already connected");
     }
-    let snapshot = Client::new(url)?.snapshot(profile, deck)?;
-    let current = inspect_snapshot(&snapshot, deck, saved.as_ref())?;
+    let current = inspect_snapshot(snapshot, deck, saved.as_ref())?;
     if inspection.deck_name != deck
         || current.note_types.len() != inspection.note_types.len()
         || current.note_types.iter().any(|t| {
@@ -336,7 +343,7 @@ fn import_at(
     {
         bail!("Note types changed since inspection. Inspect the deck again.");
     }
-    let mut types = Vec::new();
+    let mut types = saved.as_ref().map(|s| s.types.clone()).unwrap_or_default();
     for info in &current.note_types {
         let matches: Vec<_> = mapping
             .note_types
@@ -367,6 +374,7 @@ fn import_at(
         {
             bail!("Invalid field mapping");
         }
+        types.retain(|previous| previous.mid != info.mid);
         types.push(SavedType {
             mid: info.mid,
             name: info.name.clone(),
@@ -384,6 +392,15 @@ fn import_at(
         deck_name: deck.into(),
         ..Default::default()
     };
+    let mut invalid_notes = 0;
+    if current.note_types.iter().any(|info| {
+        selection
+            .types
+            .iter()
+            .any(|kind| kind.mid == info.mid && kind.mapping.audio.is_some())
+    }) {
+        summary.warnings.push("Audio is not imported yet.".into());
+    }
     let tx = conn.transaction()?;
     // Compare normalized forms as well as the exact dedup key. A legacy import may
     // lack Anki note IDs, so even a possible match must wait for replacement.
@@ -427,9 +444,7 @@ fn import_at(
         }
         let meaning = clean(get(map.meaning));
         if reading.is_empty() || meaning.is_empty() {
-            summary
-                .warnings
-                .push(format!("Note {} has no reading or meaning", note.id));
+            invalid_notes += 1;
             continue;
         }
         let dedup_key = format!(
@@ -462,17 +477,15 @@ fn import_at(
             category = mapped_category;
         }
         let mapped_tags = clean(get(map.tags));
-        let tags = if mapped_tags.is_empty() {
-            note.tags.join(" ")
-        } else {
-            mapped_tags
-        };
+        let mut tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
+        for tag in mapped_tags.split_whitespace() {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        let tags = tags.join(" ");
         let gloss = clean(get(map.gloss));
-        let is_pattern = reading.contains('〜')
-            || reading.contains('+')
-            || meaning.contains("...")
-            || meaning.contains('…');
-        let irregular = reading.contains('*');
+        let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
         let meaning_plain = text::normalize_key(&meaning);
         let item = db::NewItem {
             source_uid: &source_uid,
@@ -500,6 +513,11 @@ fn import_at(
             }
         }
     }
+    if invalid_notes > 0 {
+        summary.warnings.push(format!(
+            "{invalid_notes} notes were skipped because they have no reading or meaning."
+        ));
+    }
     if summary.items_merged > 0 {
         summary.warnings.push(
             "Existing or ambiguous words were skipped. Linking them requires the replacement flow."
@@ -509,6 +527,19 @@ fn import_at(
     tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(&selection)?])?;
     tx.commit()?;
     Ok(summary)
+}
+
+#[cfg(test)]
+fn import_at(
+    conn: &mut Connection,
+    url: &str,
+    profile: &str,
+    deck: &str,
+    inspection: &ImportInspection,
+    mapping: &ImportMapping,
+) -> Result<ImportSummary> {
+    let snapshot = Client::new(url)?.snapshot(profile, deck)?;
+    import(conn, profile, deck, &snapshot, inspection, mapping)
 }
 
 #[cfg(test)]
@@ -607,10 +638,19 @@ mod tests {
         db::insert_item(&tx, &prior).unwrap();
         tx.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 1440, 1440)", []).unwrap();
         tx.commit().unwrap();
+        let mut later = snapshot_responses();
+        later[2] = json!(["Japanese", "Japanese::Lesson 1", "Japanese::Lesson 2"]);
+        later[3] = json!([101, 102, 103]);
+        later[4]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"cardId":103,"note":203,"deckName":"Japanese::Lesson 2"}));
+        later[5].as_array_mut().unwrap().push(json!({"noteId":203,"modelName":"Basic","tags":["new"],"fields":{"Front":{"value":"うま","order":0},"Back":{"value":"horse","order":1}}}));
         let responses = [
             snapshot_responses(),
             snapshot_responses(),
             snapshot_responses(),
+            later,
         ]
         .concat();
         let (url, server) = fake_anki(responses);
@@ -649,7 +689,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(tags, "cat");
+        assert_eq!(tags, "animal cat");
         let interval: i64 = conn
             .query_row(
                 "SELECT interval_minutes FROM srs_state WHERE item_id = 1",
@@ -663,6 +703,14 @@ mod tests {
         assert_eq!(again.note_types[0].suggested.reading, Some(0));
         assert_eq!(again.note_types[0].suggested.meaning, Some(1));
         assert_eq!(again.note_types[0].suggested.tags, Some(1));
+        let next = import_at(&mut conn, &url, "Japanese", "Japanese", &again, &mapping).unwrap();
+        assert_eq!(next.items_inserted, 1);
+        assert!(
+            db::all_items(&conn)
+                .unwrap()
+                .iter()
+                .any(|item| item.reading == "うま" && item.lesson == "Lesson 2")
+        );
         let requests = server.join().unwrap();
         let allowed = [
             "version",

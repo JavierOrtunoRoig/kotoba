@@ -12,6 +12,8 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "El audio aún no se importa.": "Audio is not imported yet.",
+  "Se omitieron {count} notas sin lectura o significado.": "Skipped {count} notes without a reading or meaning.",
   "No se puede identificar el perfil activo.": "The active profile could not be identified.",
   "El perfil activo no coincide con el perfil guardado. La importación está bloqueada.": "The active profile does not match the saved profile. Import is blocked.",
   "¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.": "Confirm Anki profile ‘{profile}’? If its collection is replaced by another with the same name, kotoba cannot detect it.",
@@ -447,6 +449,8 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "El audio aún no se importa.": "音声のインポートにはまだ対応していません。",
+  "Se omitieron {count} notas sin lectura o significado.": "読みまたは意味のない {count} 件のノートを除外しました。",
   "No se puede identificar el perfil activo.": "現在のプロファイルを識別できません。",
   "El perfil activo no coincide con el perfil guardado. La importación está bloqueada.": "現在のプロファイルが保存済みのプロファイルと一致しないため、インポートを停止しました。",
   "¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.": "Anki プロファイル「{profile}」を確認しますか？同じ名前の別のコレクションに置き換えても、kotoba は検出できません。",

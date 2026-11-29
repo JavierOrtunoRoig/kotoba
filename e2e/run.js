@@ -3,12 +3,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 
 if (process.platform !== 'win32') throw new Error('Desktop E2E requires Windows');
 const profile = mkdtempSync(join(tmpdir(), 'kotoba-e2e-'));
 const target = resolve('src-tauri/target/e2e');
 let child;
 let interrupted = false;
+let fakeAnki;
 function stop() {
   interrupted = true;
   if (child?.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
@@ -28,6 +30,41 @@ function run(args, env) {
   });
 }
 try {
+  let ankiUnavailable = false;
+  fakeAnki = createHttpServer((request, response) => {
+    if (request.url === '/offline') {
+      ankiUnavailable = true;
+      response.end('ok');
+      return;
+    }
+    if (ankiUnavailable) {
+      response.writeHead(503).end();
+      return;
+    }
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      const { action } = JSON.parse(body);
+      const results = {
+        version: 6,
+        getActiveProfile: 'Japanese',
+        deckNames: ['Japanese', 'Japanese::Lesson 1'],
+        findCards: [101, 102],
+        cardsInfo: [
+          { cardId: 101, note: 201, deckName: 'Japanese::Lesson 1' },
+          { cardId: 102, note: 202, deckName: 'Japanese' },
+        ],
+        notesInfo: [
+          { noteId: 201, modelName: 'Basic', tags: ['animal'], fields: { Front: { value: 'いぬ', order: 0 }, Back: { value: 'dog', order: 1 } } },
+          { noteId: 202, modelName: 'Basic', tags: [], fields: { Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 } } },
+        ],
+        modelNamesAndIds: { Basic: 123 },
+      };
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));
+    });
+  });
+  await new Promise((resolveListen, reject) => fakeAnki.once('error', reject).listen(0, '127.0.0.1', resolveListen));
   const port = await new Promise((resolvePort, reject) => {
     const server = createServer();
     server.once('error', reject);
@@ -38,8 +75,8 @@ try {
   });
   const env = { ...process.env, CARGO_TARGET_DIR: target, KOTOBA_E2E_TARGET: target };
   await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
-  Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port) });
-  for (const phase of ['import', 'history']) {
+  Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}` });
+  for (const phase of ['import', 'history', 'anki']) {
     console.log(`\nDesktop E2E phase: ${phase}`);
     await run(['exec', '--', 'wdio', 'run', 'wdio.conf.js'], { ...env, KOTOBA_E2E_PHASE: phase });
   }
@@ -53,5 +90,6 @@ try {
   throw error;
 } finally {
   if (child?.pid) stop();
+  if (fakeAnki) await new Promise((resolveClose) => fakeAnki.close(resolveClose));
   rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
 }
