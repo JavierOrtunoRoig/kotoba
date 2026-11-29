@@ -342,6 +342,7 @@ pub struct ImportSummary {
     pub audio_extracted: i64,
     pub audio_reused: i64,
     pub audio_missing: i64,
+    pub audio_conflicts: i64,
     pub patterns: i64,
     pub deck_name: String,
     pub warnings: Vec<String>,

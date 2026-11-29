@@ -61,9 +61,24 @@ describe('AnkiConnect manual import', () => {
     assert.equal(selection.profile, 'Japanese');
     assert.equal(selection.deck, 'Japanese');
     assert.equal(selection.types[0].mapping.reading, 0);
+    assert.equal(selection.types[0].mapping.audio, 2);
     const challenge = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('next_challenge')));
     assert.ok(firstRun ? ['いぬ', 'ねこ'].includes(challenge.item.reading) : challenge.item.reading === 'いぬ');
+    assert.equal(challenge.item.has_audio, true);
     if (firstRun) {
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/media-fail`, { method: 'POST' });
+      await $('button=Sincronizar ahora').click();
+      await browser.waitUntil(async () => (await $('body').getText()).includes('No se pudo recuperar el audio de 2 notas'), { timeout: 30000 });
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
+      const audio = await browser.executeAsync(async (id, done) => done(await window.__TAURI__.core.invoke('get_audio', { itemId: id })), challenge.item.id);
+      assert.deepEqual(audio, [97, 117, 100, 105, 111]);
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/media-ok`, { method: 'POST' });
+      await $('button=Sincronizar ahora').click();
+      await browser.waitUntil(async () => {
+        const result = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_last_result')));
+        return result?.summary?.audio_pending === 0;
+      }, { timeout: 30000 });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/conflict`, { method: 'POST' });
       await $('button=Sincronizar ahora').click();
       const conflicts = await $('[role="group"][aria-label="Conflictos de fuentes"]');

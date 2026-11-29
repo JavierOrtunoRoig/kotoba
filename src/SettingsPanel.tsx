@@ -163,7 +163,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       const result = await api.synchronizeAnki();
       setAnkiConflicts(await api.ankiConflicts());
       setAnkiCollisions(await api.ankiCollisions());
-      setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
+      setAnkiMessage([t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result), result.audio_pending ? t("No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.", { count: result.audio_pending }) : "", result.audio_conflicts ? t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: result.audio_conflicts }) : ""].filter(Boolean).join(" "));
       await onChanged();
     } catch (error) {
       setAnkiMessage(String(error));
@@ -372,7 +372,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         setSavedAnki(await api.ankiSelection());
         const warnings = summary.warnings.flatMap((warning) => {
           if (warning === "Existing or ambiguous words were skipped. Linking them requires the replacement flow.") return [];
-          if (warning === "Audio is not imported yet.") return [t("El audio aún no se importa.")];
+          if (warning === "Some audio could not be retrieved; it will be retried during synchronization.") return [t("No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.")];
           const missing = /^(\d+) notes were skipped because they have no reading or meaning\.$/.exec(warning);
           return [missing ? t("Se omitieron {count} notas sin lectura o significado.", { count: missing[1] }) : warning];
         });
@@ -422,7 +422,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       const summary = await api.replaceAnkiImport(ankiProfile, ankiDeck, replacement.inspection, replacement.mapping, replacement.matches, choices.filter((choice) => choice !== null));
       setSavedAnki(await api.ankiSelection());
       setReplacement(null);
-      setAnkiMessage(t("Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.", { count: summary.items_merged }));
+      setAnkiMessage([t("Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.", { count: summary.items_merged }), summary.audio_missing ? t("No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.") : "", summary.audio_conflicts ? t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: summary.audio_conflicts }) : ""].filter(Boolean).join(" "));
       await onChanged();
     } catch (error) { setAnkiMessage(String(error)); }
     finally { setBusy(false); }
@@ -577,7 +577,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <input type="checkbox" checked={(savedAnki.decks ?? [savedAnki.deck]).includes(deck)} disabled={busy || !boot.settings.ankiconnect_enabled} onChange={(event) => void toggleAnkiDeck(deck, event.currentTarget.checked)} /> {deck}
         </label>)}
         {ankiLastResult && <p role="status" className="muted small">
-          {new Date(ankiLastResult.time).toLocaleString(settings.language)}: {ankiLastResult.error ?? (ankiLastResult.summary && t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary))}
+          {new Date(ankiLastResult.time).toLocaleString(settings.language)}: {ankiLastResult.error ?? (ankiLastResult.summary && t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary))}{!!ankiLastResult.summary?.audio_pending && <> {t("No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.", { count: ankiLastResult.summary.audio_pending })}</>}{!!ankiLastResult.summary?.audio_conflicts && <> {t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: ankiLastResult.summary.audio_conflicts })}</>}
         </p>}
         {!!ankiLastResult?.summary?.pending && <p className="muted small">{t("Hay notas pendientes. Revisa los mapeos y los conflictos antes de sincronizar de nuevo.")}</p>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
@@ -593,7 +593,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
             <legend>{t("Palabra: {reading}", { reading: conflict.sources[0]?.content.reading ?? "" })}</legend>
             {conflict.sources.map((source) => <label className="field" key={source.source_uid}>
               <input type="radio" name={`anki-conflict-${conflict.item_id}`} value={source.source_uid} checked={conflictChoices[conflict.item_id] === source.source_uid} onChange={() => setConflictChoices((previous) => ({ ...previous, [conflict.item_id]: source.source_uid }))} />
-              <span><strong>{source.content.reading} — {source.content.meaning}</strong><br />{[source.content.kanji, source.content.gloss, source.content.lesson, source.content.category, source.content.tags].filter(Boolean).join(" · ")}<br /><small>{source.source_uid}</small></span>
+              <span><strong>{source.content.reading} — {source.content.meaning}</strong><br />{[source.content.kanji, source.content.gloss, source.content.lesson, source.content.category, source.content.tags].filter(Boolean).join(" · ")}<br /><small>{source.source_uid} · {t("Audio: {audio}", { audio: source.content.audio_file?.slice(0, 8) ?? t("Sin audio") })}</small></span>
             </label>)}
             <button type="button" disabled={!conflictChoices[conflict.item_id]} onClick={() => {
               setBusy(true);

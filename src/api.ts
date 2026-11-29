@@ -188,6 +188,7 @@ export interface ImportSummary {
   audio_extracted: number;
   audio_reused: number;
   audio_missing: number;
+  audio_conflicts: number;
   patterns: number;
   deck_name: string;
   warnings: string[];
@@ -253,7 +254,7 @@ export interface AnkiConnectSelection {
 
 export interface AnkiSourceConflict {
   item_id: number;
-  sources: { source_uid: string; content: { kanji: string | null; reading: string; meaning: string; gloss: string | null; lesson: string; category: string; tags: string } }[];
+  sources: { source_uid: string; content: { kanji: string | null; reading: string; meaning: string; gloss: string | null; lesson: string; category: string; tags: string; audio_file: string | null } }[];
 }
 
 export interface AnkiSourceCollision {
@@ -280,7 +281,7 @@ export interface ReplacementChoice { note_id: number; item_id: number; source_ui
 export const api = {
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
-  ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number } } | null>("ankiconnect_last_result"),
+  ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number; audio_pending?: number; audio_conflicts?: number } } | null>("ankiconnect_last_result"),
   ankiDecks: (profile: string) => invoke<string[]>("ankiconnect_decks", { profile }),
   inspectAnkiDeck: (profile: string, deck: string) =>
     invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
@@ -290,7 +291,7 @@ export const api = {
     invoke<ImportSummary>("replace_ankiconnect_import", { profile, deck, inspection, mapping, expected, choices }),
   importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
     invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
-  synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number }>("synchronize_ankiconnect"),
+  synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number; audio_pending: number; audio_conflicts: number }>("synchronize_ankiconnect"),
   inspectAnkiMappings: () => invoke<ImportInspection>("inspect_ankiconnect_mappings"),
   reviewAnkiMappings: (inspection: ImportInspection, mapping: ImportMapping) => invoke<{ added: number; updated: number; retired: number; pending: number }>("review_ankiconnect_mappings", { inspection, mapping }),
   ankiConflicts: () => invoke<AnkiSourceConflict[]>("ankiconnect_conflicts"),

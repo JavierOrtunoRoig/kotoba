@@ -1368,10 +1368,15 @@ pub fn clear_library(conn: &mut Connection) -> Result<()> {
 pub fn cleanup_media(conn: &Connection, media_dir: &Path) -> Result<usize> {
     let mut stmt =
         conn.prepare("SELECT audio_file FROM items WHERE audio_file IS NOT NULL AND audio_file <> ''")?;
-    let referenced: HashSet<String> = stmt
+    let mut referenced: HashSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .filter_map(|row| row.ok())
         .collect();
+    // Unselected source content must remain available if the user selects it later.
+    let mut stmt = conn.prepare("SELECT json_extract(content, '$.audio_file') FROM anki_source_content WHERE json_type(content, '$.audio_file') = 'text'")?;
+    for filename in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        referenced.insert(filename?);
+    }
 
     if !media_dir.exists() {
         return Ok(0);
