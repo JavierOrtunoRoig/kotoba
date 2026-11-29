@@ -96,4 +96,6 @@ jobs:
       - name: Update the release with the English changelog
         if: success()
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: pwsh .github/scripts/update-release-body.ps1 -Version "${{ steps.tag.outputs.version }}"
