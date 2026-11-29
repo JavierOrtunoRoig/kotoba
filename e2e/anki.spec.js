@@ -72,6 +72,7 @@ describe('AnkiConnect manual import', () => {
       await conflicts.$('input[value="ankiconnect:Japanese:203"]').click();
       await conflicts.$('button=Usar fuente seleccionada').click();
       await conflicts.waitForDisplayed({ reverse: true, timeout: 10000 });
+      await browser.waitUntil(async () => !(await $('body').getText()).includes('Hay notas pendientes.'), { timeout: 10000 });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/mapping`, { method: 'POST' });
       await $('button=Sincronizar ahora').click();
       await browser.waitUntil(async () => (await $('body').getText()).includes('pendientes'), { timeout: 10000 });

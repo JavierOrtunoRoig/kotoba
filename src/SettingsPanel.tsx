@@ -14,6 +14,7 @@ import {
   type ImportProgress,
   type AnkiConnectSelection,
   type AnkiSourceConflict,
+  type AnkiSourceCollision,
   type ReplacementMatch,
   type Settings,
 } from "./api";
@@ -78,6 +79,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [replacementSources, setReplacementSources] = useState<Record<number, string>>({});
   const [ankiLastResult, setAnkiLastResult] = useState<Awaited<ReturnType<typeof api.ankiLastResult>>>(null);
   const [ankiConflicts, setAnkiConflicts] = useState<AnkiSourceConflict[]>([]);
+  const [ankiCollisions, setAnkiCollisions] = useState<AnkiSourceCollision[]>([]);
   const [conflictChoices, setConflictChoices] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -90,7 +92,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
 
   useEffect(() => {
     api.ankiSelection().then(setSavedAnki).catch(() => undefined);
-    const refresh = () => { void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); void api.ankiConflicts().then(setAnkiConflicts).catch(() => undefined); };
+    const refresh = () => { void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); void api.ankiConflicts().then(setAnkiConflicts).catch(() => undefined); void api.ankiCollisions().then(setAnkiCollisions).catch(() => undefined); };
     refresh();
     const timer = window.setInterval(refresh, 5000);
     return () => window.clearInterval(timer);
@@ -159,6 +161,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     try {
       const result = await api.synchronizeAnki();
       setAnkiConflicts(await api.ankiConflicts());
+      setAnkiCollisions(await api.ankiCollisions());
       setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
       await onChanged();
     } catch (error) {
@@ -595,11 +598,22 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
               setBusy(true);
               void api.resolveAnkiConflict(conflict, conflictChoices[conflict.item_id]).then(async () => {
                 setAnkiConflicts(await api.ankiConflicts());
+                setAnkiLastResult(await api.ankiLastResult());
                 setConflictChoices((previous) => { const next = { ...previous }; delete next[conflict.item_id]; return next; });
                 await onChanged();
               }).catch((error) => { setAnkiMessage(String(error)); void api.ankiConflicts().then(setAnkiConflicts); }).finally(() => setBusy(false));
             }}>{t("Usar fuente seleccionada")}</button>
           </fieldset>)}
+        </div>}
+        {ankiCollisions.length > 0 && <div role="group" aria-label={t("Palabras coincidentes")}>
+          <h3>{t("Palabras coincidentes")}</h3>
+          <p>{t("Una fuente ha cambiado y coincide con otra palabra. Se conservan ambas palabras y sus progresos.")}</p>
+          {ankiCollisions.map((collision) => <div className="field" key={collision.item_id}>
+            <div><strong>{collision.current.reading} — {collision.current.meaning}</strong><br />
+              {t("Nuevo contenido de {source}: {reading} — {meaning}", { source: collision.incoming.source_uid, reading: collision.incoming.content.reading, meaning: collision.incoming.content.meaning })}<br />
+              {t("Palabra existente: {reading} — {meaning}", { reading: collision.other.reading, meaning: collision.other.meaning })}
+            </div>
+          </div>)}
         </div>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>

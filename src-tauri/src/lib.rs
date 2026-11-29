@@ -253,11 +253,29 @@ fn ankiconnect_conflicts(state: State<AppState>) -> Result<Vec<ankideck::SourceC
 }
 
 #[tauri::command]
+fn ankiconnect_collisions(state: State<AppState>) -> Result<Vec<ankideck::SourceCollision>, String> {
+    let conn = state.db.lock().map_err(to_err)?;
+    ankideck::list_collisions(&conn).map_err(to_err)
+}
+
+#[tauri::command]
 fn resolve_ankiconnect_conflict(state: State<AppState>, expected: ankideck::SourceConflict, source_uid: String) -> Result<(), String> {
     let _operation = AnkiOperation::begin(&state.anki_busy)?;
     let mut conn = state.db.lock().map_err(to_err)?;
     if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
-    ankideck::resolve_conflict(&mut conn, &expected, &source_uid).map_err(to_err)
+    ankideck::resolve_conflict(&mut conn, &expected, &source_uid).map_err(to_err)?;
+    let saved: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |row| row.get(0)).optional().map_err(to_err)?;
+    if let Some(mut result) = saved.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok()) {
+        if let Some(summary) = result.get_mut("summary") {
+            if let (Some(pending), Some(old_conflicts)) = (summary.get("pending").and_then(|v| v.as_i64()), summary.get("conflicts_pending").and_then(|v| v.as_i64())) {
+                let conflicts = ankideck::list_conflicts(&conn).map_err(to_err)?.len() as i64;
+                summary["pending"] = serde_json::json!((pending - old_conflicts).max(0) + conflicts);
+                summary["conflicts_pending"] = serde_json::json!(conflicts);
+                save_anki_result(&conn, result)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -971,6 +989,7 @@ pub fn run() {
             inspect_ankiconnect_mappings,
             review_ankiconnect_mappings,
             ankiconnect_conflicts,
+            ankiconnect_collisions,
             resolve_ankiconnect_conflict,
             set_ankiconnect_decks,
             update_settings,

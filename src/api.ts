@@ -256,6 +256,14 @@ export interface AnkiSourceConflict {
   sources: { source_uid: string; content: { kanji: string | null; reading: string; meaning: string; gloss: string | null; lesson: string; category: string; tags: string } }[];
 }
 
+export interface AnkiSourceCollision {
+  item_id: number;
+  other_item_id: number;
+  current: AnkiSourceConflict["sources"][number]["content"];
+  incoming: AnkiSourceConflict["sources"][number];
+  other: AnkiSourceConflict["sources"][number]["content"];
+}
+
 export interface ReplacementCandidate {
   item_id: number; reading: string; meaning: string; sources: string[]; active_sources: string[];
   kanji: string | null; kanji_gloss: string | null; audio_file: string | null; lesson: string; category: string; tags: string;
@@ -283,6 +291,7 @@ export const api = {
   inspectAnkiMappings: () => invoke<ImportInspection>("inspect_ankiconnect_mappings"),
   reviewAnkiMappings: (inspection: ImportInspection, mapping: ImportMapping) => invoke<{ added: number; updated: number; retired: number; pending: number }>("review_ankiconnect_mappings", { inspection, mapping }),
   ankiConflicts: () => invoke<AnkiSourceConflict[]>("ankiconnect_conflicts"),
+  ankiCollisions: () => invoke<AnkiSourceCollision[]>("ankiconnect_collisions"),
   resolveAnkiConflict: (expected: AnkiSourceConflict, sourceUid: string) => invoke<void>("resolve_ankiconnect_conflict", { expected, sourceUid }),
   setAnkiDecks: (decks: string[]) => invoke("set_ankiconnect_decks", { decks }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),

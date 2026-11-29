@@ -613,6 +613,8 @@ pub struct SyncSummary {
     pub updated: i64,
     pub retired: i64,
     pub pending: i64,
+    #[serde(default)]
+    pub conflicts_pending: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -638,6 +640,15 @@ pub struct SourceConflict {
     pub sources: Vec<ConflictSource>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceCollision {
+    pub item_id: i64,
+    pub other_item_id: i64,
+    pub current: SourceContent,
+    pub incoming: ConflictSource,
+    pub other: SourceContent,
+}
+
 fn item_content(conn: &Connection, id: i64) -> Result<SourceContent> {
     Ok(conn.query_row("SELECT kanji, reading, meaning, kanji_gloss, lesson, category, tags FROM items WHERE id = ?1", [id], |r| Ok(SourceContent { kanji: r.get(0)?, reading: r.get(1)?, meaning: r.get(2)?, gloss: r.get(3)?, lesson: r.get(4)?, category: r.get(5)?, tags: r.get(6)? }))?)
 }
@@ -654,16 +665,20 @@ fn sources_for_item(conn: &Connection, id: i64) -> Result<Vec<ConflictSource>> {
     rows.map(|row| { let (source_uid, content) = row?; Ok(ConflictSource { source_uid, content: serde_json::from_str(&content)? }) }).collect()
 }
 
-fn items_for_source_key(conn: &Connection, key: &str) -> Result<BTreeSet<i64>> {
-    let mut stmt = conn.prepare("SELECT c.item_id, c.content FROM anki_source_content c JOIN item_sources s ON s.item_id = c.item_id AND s.source_uid = c.source_uid WHERE NOT EXISTS (SELECT 1 FROM retired_sources r WHERE r.source_uid = c.source_uid)")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    let mut matches = BTreeSet::new();
+fn source_key(content: &SourceContent) -> String {
+    format!("{}|{}", text::normalize_key(&content.reading), text::normalize_key(&content.meaning))
+}
+
+fn source_key_index(conn: &Connection) -> Result<BTreeMap<String, BTreeSet<(i64, String)>>> {
+    let mut stmt = conn.prepare("SELECT c.item_id, c.source_uid, c.content FROM anki_source_content c JOIN item_sources s ON s.item_id = c.item_id AND s.source_uid = c.source_uid WHERE NOT EXISTS (SELECT 1 FROM retired_sources r WHERE r.source_uid = c.source_uid)")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+    let mut index: BTreeMap<String, BTreeSet<(i64, String)>> = BTreeMap::new();
     for row in rows {
-        let (id, value) = row?;
+        let (id, uid, value) = row?;
         let content: SourceContent = serde_json::from_str(&value)?;
-        if format!("{}|{}", text::normalize_key(&content.reading), text::normalize_key(&content.meaning)) == key { matches.insert(id); }
+        index.entry(source_key(&content)).or_default().insert((id, uid));
     }
-    Ok(matches)
+    Ok(index)
 }
 
 fn chosen_source(conn: &Connection, id: i64) -> Result<Option<String>> {
@@ -691,6 +706,28 @@ pub fn list_conflicts(conn: &Connection) -> Result<Vec<SourceConflict>> {
         conflicts.push(SourceConflict { item_id: id, sources });
     }
     Ok(conflicts)
+}
+
+pub fn list_collisions(conn: &Connection) -> Result<Vec<SourceCollision>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT item_id FROM anki_source_content ORDER BY item_id")?;
+    let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut collisions = Vec::new();
+    for id in ids {
+        let sources = sources_for_item(conn, id)?;
+        let choice = chosen_source(conn, id)?;
+        let selected = match choice.as_ref() {
+            Some(uid) => sources.iter().find(|source| &source.source_uid == uid),
+            None if !sources.is_empty() && sources.iter().all(|source| source.content == sources[0].content) => sources.first(),
+            None => None,
+        };
+        if let Some(incoming) = selected {
+            let other: Option<i64> = conn.query_row("SELECT id FROM items WHERE dedup_key = ?1 AND id <> ?2", params![source_key(&incoming.content), id], |r| r.get(0)).optional()?;
+            if let Some(other_item_id) = other {
+                collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)? });
+            }
+        }
+    }
+    Ok(collisions)
 }
 
 pub fn resolve_conflict(conn: &mut Connection, expected: &SourceConflict, source_uid: &str) -> Result<()> {
@@ -735,6 +772,7 @@ pub fn synchronize(
         }
     }
     let mut touched = BTreeSet::new();
+    let mut keys = source_key_index(&tx)?;
     for note in &snapshot.notes {
         let uid = format!("{prefix}{}", note.id);
         let existing: Option<i64> = tx
@@ -802,7 +840,7 @@ pub fn synchronize(
             match tx.query_row("SELECT id FROM items WHERE dedup_key = ?1", [&dedup_key], |r| r.get::<_, i64>(0)).optional()? {
                 Some(id) => Some(id),
                 None => {
-                    let matches = items_for_source_key(&tx, &dedup_key)?;
+                    let matches: BTreeSet<_> = keys.get(&dedup_key).into_iter().flatten().map(|(id, _)| *id).collect();
                     if matches.len() > 1 { summary.pending += 1; continue; }
                     matches.into_iter().next()
                 },
@@ -824,6 +862,12 @@ pub fn synchronize(
             tx.query_row("SELECT item_id FROM item_sources WHERE source_uid = ?1", [&uid], |r| r.get(0))?
         };
         seed_source_content(&tx, id)?;
+        let previous_content: Option<String> = tx.query_row("SELECT content FROM anki_source_content WHERE item_id = ?1 AND source_uid = ?2", params![id, uid], |r| r.get(0)).optional()?;
+        if let Some(previous_content) = previous_content {
+            let old: SourceContent = serde_json::from_str(&previous_content)?;
+            if let Some(entries) = keys.get_mut(&source_key(&old)) { entries.remove(&(id, uid.clone())); }
+        }
+        keys.entry(source_key(&content)).or_default().insert((id, uid.clone()));
         tx.execute("INSERT INTO anki_source_content (source_uid, item_id, content) VALUES (?1, ?2, ?3) ON CONFLICT(item_id, source_uid) DO UPDATE SET content = excluded.content", params![uid, id, serde_json::to_string(&content)?])?;
         tx.execute("UPDATE item_sources SET lesson = ?1, category = ?2 WHERE item_id = ?3 AND source_uid = ?4", params![lesson, category, id, uid])?;
         touched.insert(id);
@@ -842,7 +886,8 @@ pub fn synchronize(
             if collision { summary.pending += 1; } else { summary.updated += apply_source_content(&tx, id, &source.content)? as i64; }
         }
     }
-    summary.pending += list_conflicts(&tx)?.len() as i64;
+    summary.conflicts_pending = list_conflicts(&tx)?.len() as i64;
+    summary.pending += summary.conflicts_pending;
     tx.commit()?;
     Ok(summary)
 }
@@ -1321,6 +1366,29 @@ mod tests {
         assert_eq!(available.sources[0].source_uid, "file:original");
         resolve_conflict(&mut conn, &available, "file:original").unwrap();
         assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
+    }
+
+    #[test]
+    fn changed_source_colliding_with_another_word_reports_both_without_losing_progress() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 7), (2, 4)", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Front"]["value"] = json!("いぬ");
+        changed[5][0]["fields"]["Back"]["value"] = json!("dog");
+        let (url, server) = fake_anki(changed);
+        assert_eq!(sync_at(&mut conn, &url).unwrap().pending, 1);
+        server.join().unwrap();
+        let collisions = list_collisions(&conn).unwrap();
+        assert_eq!(collisions.len(), 1);
+        assert_eq!((collisions[0].item_id, collisions[0].other_item_id), (1, 2));
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
+        assert_eq!(db::item_by_id(&conn, 2).unwrap().meaning, "dog");
+        assert_eq!(conn.query_row("SELECT SUM(reps) FROM srs_state", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
     }
 
     #[test]
