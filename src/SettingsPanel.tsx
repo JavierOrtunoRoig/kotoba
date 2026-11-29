@@ -80,6 +80,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [ankiLastResult, setAnkiLastResult] = useState<Awaited<ReturnType<typeof api.ankiLastResult>>>(null);
   const [ankiConflicts, setAnkiConflicts] = useState<AnkiSourceConflict[]>([]);
   const [ankiCollisions, setAnkiCollisions] = useState<AnkiSourceCollision[]>([]);
+  const [collisionChoices, setCollisionChoices] = useState<Record<number, number>>({});
   const [conflictChoices, setConflictChoices] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -607,13 +608,27 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         </div>}
         {ankiCollisions.length > 0 && <div role="group" aria-label={t("Palabras coincidentes")}>
           <h3>{t("Palabras coincidentes")}</h3>
-          <p>{t("Una fuente ha cambiado y coincide con otra palabra. Se conservan ambas palabras y sus progresos.")}</p>
-          {ankiCollisions.map((collision) => <div className="field" key={collision.item_id}>
-            <div><strong>{collision.current.reading} — {collision.current.meaning}</strong><br />
-              {t("Nuevo contenido de {source}: {reading} — {meaning}", { source: collision.incoming.source_uid, reading: collision.incoming.content.reading, meaning: collision.incoming.content.meaning })}<br />
-              {t("Palabra existente: {reading} — {meaning}", { reading: collision.other.reading, meaning: collision.other.meaning })}
-            </div>
-          </div>)}
+          <p>{t("Elige qué progreso conservar para la palabra unificada. El otro quedará archivado sin borrarse.")}</p>
+          {ankiCollisions.map((collision) => <fieldset key={collision.item_id} disabled={busy || !boot.settings.ankiconnect_enabled}>
+            <legend>{t("Nuevo contenido de {source}: {reading} — {meaning}", { source: collision.incoming.source_uid, reading: collision.incoming.content.reading, meaning: collision.incoming.content.meaning })}</legend>
+            {[
+              { id: collision.item_id, content: collision.current, progress: collision.current_progress },
+              { id: collision.other_item_id, content: collision.other, progress: collision.other_progress },
+            ].map(({ id, content, progress }) => <label className="field" key={id}>
+              <input type="radio" name={`anki-collision-${collision.item_id}`} checked={collisionChoices[collision.item_id] === id} onChange={() => setCollisionChoices((previous) => ({ ...previous, [collision.item_id]: id }))} />
+              <span><strong>{content.reading} — {content.meaning}</strong><br />{t("Repasos: {reviews} · aciertos programados: {reps} · fallos: {lapses} · intervalo: {interval} min", { ...progress, interval: progress.interval_minutes })}<br />{t("Facilidad: {ease} · vencimiento: {due}", { ease: progress.ease, due: progress.due_at ? new Date(progress.due_at * 1000).toLocaleString(settings.language) : "—" })}</span>
+            </label>)}
+            <button type="button" disabled={!collisionChoices[collision.item_id]} onClick={() => {
+              setBusy(true);
+              void api.resolveAnkiCollision(collision, collisionChoices[collision.item_id]).then(async () => {
+                setAnkiCollisions(await api.ankiCollisions());
+                setAnkiConflicts(await api.ankiConflicts());
+                setAnkiLastResult(await api.ankiLastResult());
+                setCollisionChoices((previous) => { const next = { ...previous }; delete next[collision.item_id]; return next; });
+                await onChanged();
+              }).catch((error) => { setAnkiMessage(String(error)); void api.ankiCollisions().then(setAnkiCollisions); }).finally(() => setBusy(false));
+            }}>{t("Unificar con el progreso seleccionado")}</button>
+          </fieldset>)}
         </div>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>

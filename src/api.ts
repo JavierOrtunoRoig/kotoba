@@ -262,6 +262,8 @@ export interface AnkiSourceCollision {
   current: AnkiSourceConflict["sources"][number]["content"];
   incoming: AnkiSourceConflict["sources"][number];
   other: AnkiSourceConflict["sources"][number]["content"];
+  current_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
+  other_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
 }
 
 export interface ReplacementCandidate {
@@ -292,6 +294,7 @@ export const api = {
   reviewAnkiMappings: (inspection: ImportInspection, mapping: ImportMapping) => invoke<{ added: number; updated: number; retired: number; pending: number }>("review_ankiconnect_mappings", { inspection, mapping }),
   ankiConflicts: () => invoke<AnkiSourceConflict[]>("ankiconnect_conflicts"),
   ankiCollisions: () => invoke<AnkiSourceCollision[]>("ankiconnect_collisions"),
+  resolveAnkiCollision: (expected: AnkiSourceCollision, selectedItemId: number) => invoke<void>("resolve_ankiconnect_collision", { expected, selectedItemId }),
   resolveAnkiConflict: (expected: AnkiSourceConflict, sourceUid: string) => invoke<void>("resolve_ankiconnect_conflict", { expected, sourceUid }),
   setAnkiDecks: (decks: string[]) => invoke("set_ankiconnect_decks", { decks }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),

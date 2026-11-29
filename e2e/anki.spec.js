@@ -83,12 +83,22 @@ describe('AnkiConnect manual import', () => {
       await saveMappings.waitForDisplayed({ reverse: true, timeout: 30000 });
       const result = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_last_result')));
       assert.equal(result.summary.pending, 0);
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/collision`, { method: 'POST' });
+      await $('button=Sincronizar ahora').click();
+      const collisions = await $('[role="group"][aria-label="Palabras coincidentes"]');
+      await collisions.waitForDisplayed({ timeout: 30000 });
+      assert.match(await collisions.getText(), /archivado sin borrarse/);
+      await collisions.$$('input[type="radio"]')[1].click();
+      await collisions.$('button=Unificar con el progreso seleccionado').click();
+      await collisions.waitForDisplayed({ reverse: true, timeout: 10000 });
+      const afterMerge = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('bootstrap')));
+      assert.equal(afterMerge.item_count, 1);
     }
     await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
     await connect.click();
     await browser.waitUntil(async () => (await $('body').getText()).includes('AnkiConnect returned an HTTP error'), { timeout: 10000 });
     assert.doesNotMatch(await $('body').getText(), /Conectado\. Perfil activo/);
     const afterFailure = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('bootstrap')));
-    assert.equal(afterFailure.item_count, 2);
+    assert.equal(afterFailure.item_count, firstRun ? 1 : 2);
   });
 });

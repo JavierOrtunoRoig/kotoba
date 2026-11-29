@@ -33,7 +33,7 @@ try {
   let ankiUnavailable = false;
   let ankiMode = 'normal';
   fakeAnki = createHttpServer((request, response) => {
-    if (request.url === '/conflict' || request.url === '/mapping') {
+    if (request.url === '/conflict' || request.url === '/mapping' || request.url === '/collision') {
       ankiMode = request.url.slice(1);
       response.end('ok');
       return;
@@ -67,13 +67,16 @@ try {
         ],
         modelNamesAndIds: { Basic: 123 },
       };
-      if (ankiMode === 'conflict' || ankiMode === 'mapping') {
+      if (ankiMode === 'conflict' || ankiMode === 'mapping' || ankiMode === 'collision') {
         results.findCards.push(103);
         results.cardsInfo.push({ cardId: 103, note: 203, deckName: 'Japanese::Lesson 1' });
         results.notesInfo.push({ ...results.notesInfo[0], noteId: 203, tags: ['different'] });
       }
-      if (ankiMode === 'mapping') {
+      if (ankiMode === 'mapping' || ankiMode === 'collision') {
         results.notesInfo = results.notesInfo.map((note) => ({ ...note, fields: { ...note.fields, Extra: { value: '', order: 2 } } }));
+      }
+      if (ankiMode === 'collision') {
+        results.notesInfo[2].fields = { ...results.notesInfo[2].fields, Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 } };
       }
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));

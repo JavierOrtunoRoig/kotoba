@@ -301,6 +301,14 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             source_uid TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS archived_anki_words (
+            item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            survivor_item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            original_source_uid TEXT NOT NULL,
+            original_dedup_key TEXT NOT NULL,
+            archived_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS study_resets (
             item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
             after_review_id INTEGER NOT NULL

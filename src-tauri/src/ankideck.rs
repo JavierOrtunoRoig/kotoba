@@ -615,6 +615,8 @@ pub struct SyncSummary {
     pub pending: i64,
     #[serde(default)]
     pub conflicts_pending: i64,
+    #[serde(default)]
+    pub collisions_pending: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -640,13 +642,30 @@ pub struct SourceConflict {
     pub sources: Vec<ConflictSource>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SourceCollision {
     pub item_id: i64,
     pub other_item_id: i64,
     pub current: SourceContent,
     pub incoming: ConflictSource,
     pub other: SourceContent,
+    pub current_progress: CollisionProgress,
+    pub other_progress: CollisionProgress,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CollisionProgress {
+    pub reps: i64,
+    pub lapses: i64,
+    pub interval_minutes: i64,
+    pub reviews: i64,
+    pub ease: f64,
+    pub due_at: i64,
+    pub max_interval_minutes: i64,
+}
+
+fn collision_progress(conn: &Connection, id: i64) -> Result<CollisionProgress> {
+    Ok(conn.query_row("SELECT COALESCE(s.reps, 0), COALESCE(s.lapses, 0), COALESCE(s.interval_minutes, 10), (SELECT COUNT(*) FROM review_log WHERE item_id = i.id), COALESCE(s.ease, 2.5), COALESCE(s.due_at, 0), COALESCE(s.max_interval_minutes, 0) FROM items i LEFT JOIN srs_state s ON s.item_id = i.id WHERE i.id = ?1", [id], |r| Ok(CollisionProgress { reps: r.get(0)?, lapses: r.get(1)?, interval_minutes: r.get(2)?, reviews: r.get(3)?, ease: r.get(4)?, due_at: r.get(5)?, max_interval_minutes: r.get(6)? }))?)
 }
 
 fn item_content(conn: &Connection, id: i64) -> Result<SourceContent> {
@@ -733,7 +752,7 @@ pub fn list_collisions(conn: &Connection) -> Result<Vec<SourceCollision>> {
         if let Some(incoming) = selected {
             let other: Option<i64> = conn.query_row("SELECT id FROM items WHERE dedup_key = ?1 AND id <> ?2", params![source_key(&incoming.content), id], |r| r.get(0)).optional()?;
             if let Some(other_item_id) = other {
-                collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)? });
+                collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)?, current_progress: collision_progress(conn, id)?, other_progress: collision_progress(conn, other_item_id)? });
             }
         }
     }
@@ -752,14 +771,53 @@ pub fn resolve_conflict(conn: &mut Connection, expected: &SourceConflict, source
     Ok(())
 }
 
+pub fn resolve_collision(conn: &mut Connection, expected: &SourceCollision, selected_item_id: i64) -> Result<()> {
+    let tx = conn.transaction()?;
+    let current = list_collisions(&tx)?.into_iter().find(|collision| collision.item_id == expected.item_id && collision.other_item_id == expected.other_item_id).context("Collision is no longer available")?;
+    if current != *expected { bail!("Collision changed; review the current words"); }
+    if selected_item_id != current.item_id && selected_item_id != current.other_item_id { bail!("Choose one of the conflicting words"); }
+    let archived = if selected_item_id == current.item_id { current.other_item_id } else { current.item_id };
+    for id in [selected_item_id, archived] {
+        tx.execute("INSERT OR IGNORE INTO item_sources (item_id, source_uid, lesson, category) SELECT id, source_uid, lesson, category FROM items WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM item_sources WHERE item_id = ?1)", [id])?;
+        seed_source_content(&tx, id)?;
+    }
+    let (original_uid, original_key): (String, String) = tx.query_row("SELECT source_uid, dedup_key FROM items WHERE id = ?1", [archived], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let archive_uid = format!("kotoba:archived-word:{archived}");
+    let archive_key = format!("kotoba:archived-word:{archived}");
+    let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM anki_source_content a JOIN anki_source_content b ON a.source_uid = b.source_uid AND a.item_id = ?1 AND b.item_id = ?2 WHERE a.content <> b.content)", params![selected_item_id, archived], |r| r.get(0))?;
+    if duplicate { bail!("These words have a shared source with different content; review the source before merging"); }
+    let chosen = if selected_item_id == current.item_id {
+        current.incoming.clone()
+    } else {
+        sources_for_item(&tx, selected_item_id)?.into_iter().find(|source| source.content == current.other).context("The selected word has no active source for its current content")?
+    };
+    tx.execute("INSERT INTO archived_anki_words (item_id, survivor_item_id, original_source_uid, original_dedup_key, archived_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![archived, selected_item_id, original_uid, original_key, chrono::Utc::now().timestamp()])?;
+    tx.execute("UPDATE items SET source_uid = ?1, dedup_key = ?2 WHERE id = ?3", params![archive_uid, archive_key, archived])?;
+    tx.execute("INSERT OR IGNORE INTO item_sources (item_id, source_uid, lesson, category) SELECT ?1, source_uid, lesson, category FROM item_sources WHERE item_id = ?2", params![selected_item_id, archived])?;
+    tx.execute("INSERT OR IGNORE INTO anki_source_content (item_id, source_uid, content) SELECT ?1, source_uid, content FROM anki_source_content WHERE item_id = ?2", params![selected_item_id, archived])?;
+    tx.execute("DELETE FROM anki_source_content WHERE item_id = ?1", [archived])?;
+    tx.execute("DELETE FROM item_sources WHERE item_id = ?1", [archived])?;
+    tx.execute("DELETE FROM anki_source_choices WHERE item_id = ?1", [archived])?;
+    tx.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (?1, ?2)", params![archived, archive_uid])?;
+    tx.execute("INSERT INTO retired_sources (source_uid) VALUES (?1)", [&archive_uid])?;
+    apply_source_content(&tx, selected_item_id, &chosen.content)?;
+    tx.execute("INSERT INTO anki_source_choices (item_id, source_uid) VALUES (?1, ?2) ON CONFLICT(item_id) DO UPDATE SET source_uid = excluded.source_uid", params![selected_item_id, chosen.source_uid])?;
+    refresh_pending_conflicts(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn refresh_pending_conflicts(conn: &Connection) -> Result<()> {
     let saved: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |row| row.get(0)).optional()?;
     if let Some(mut result) = saved.and_then(|value| serde_json::from_str::<Value>(&value).ok()) {
         if let Some(summary) = result.get_mut("summary") {
             if let (Some(pending), Some(old_conflicts)) = (summary.get("pending").and_then(Value::as_i64), summary.get("conflicts_pending").and_then(Value::as_i64)) {
                 let conflicts = pending_conflict_notes(conn)?;
-                summary["pending"] = json!((pending - old_conflicts).max(0) + conflicts);
+                let old_collisions = summary.get("collisions_pending").and_then(Value::as_i64).unwrap_or(0);
+                let collisions = list_collisions(conn)?.len() as i64;
+                summary["pending"] = json!((pending - old_conflicts - old_collisions).max(0) + conflicts + collisions);
                 summary["conflicts_pending"] = json!(conflicts);
+                summary["collisions_pending"] = json!(collisions);
                 conn.execute("UPDATE settings SET value = ?1 WHERE key = 'ankiconnect_last_result'", [result.to_string()])?;
             }
         }
@@ -909,11 +967,12 @@ pub fn synchronize(
         if let Some(source) = selected {
             let key = format!("{}|{}", text::normalize_key(&source.content.reading), text::normalize_key(&source.content.meaning));
             let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![key, id], |r| r.get(0))?;
-            if collision { summary.pending += 1; } else { summary.updated += apply_source_content(&tx, id, &source.content)? as i64; }
+            if !collision { summary.updated += apply_source_content(&tx, id, &source.content)? as i64; }
         }
     }
     summary.conflicts_pending = pending_conflict_notes(&tx)?;
-    summary.pending += summary.conflicts_pending;
+    summary.collisions_pending = list_collisions(&tx)?.len() as i64;
+    summary.pending += summary.conflicts_pending + summary.collisions_pending;
     tx.commit()?;
     Ok(summary)
 }
@@ -1407,7 +1466,9 @@ mod tests {
         changed[5][0]["fields"]["Front"]["value"] = json!("いぬ");
         changed[5][0]["fields"]["Back"]["value"] = json!("dog");
         let (url, server) = fake_anki(changed);
-        assert_eq!(sync_at(&mut conn, &url).unwrap().pending, 1);
+        let summary = sync_at(&mut conn, &url).unwrap();
+        assert_eq!(summary.pending, 1);
+        conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_last_result', ?1)", [json!({"summary": summary}).to_string()]).unwrap();
         server.join().unwrap();
         let collisions = list_collisions(&conn).unwrap();
         assert_eq!(collisions.len(), 1);
@@ -1415,6 +1476,46 @@ mod tests {
         assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
         assert_eq!(db::item_by_id(&conn, 2).unwrap().meaning, "dog");
         assert_eq!(conn.query_row("SELECT SUM(reps) FROM srs_state", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
+        resolve_collision(&mut conn, &collisions[0], 1).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "dog");
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        assert_eq!(conn.query_row("SELECT survivor_item_id FROM archived_anki_words WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert!(list_collisions(&conn).unwrap().is_empty());
+        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["pending"], 0);
+    }
+
+    #[test]
+    fn collision_can_keep_the_other_progress_and_reject_stale_decisions() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 7), (2, 4)", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Front"]["value"] = json!("いぬ");
+        changed[5][0]["fields"]["Back"]["value"] = json!("dog");
+        let (url, server) = fake_anki(changed.clone());
+        sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        let stale = list_collisions(&conn).unwrap().remove(0);
+        conn.execute("UPDATE srs_state SET reps = 5 WHERE item_id = 2", []).unwrap();
+        assert!(resolve_collision(&mut conn, &stale, 2).is_err());
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        let current = list_collisions(&conn).unwrap().remove(0);
+        resolve_collision(&mut conn, &current, 2).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        let (url, server) = fake_anki(changed);
+        assert_eq!(sync_at(&mut conn, &url).unwrap().pending, 0);
+        server.join().unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        assert_eq!(db::item_by_id(&conn, 2).unwrap().meaning, "dog");
     }
 
     #[test]

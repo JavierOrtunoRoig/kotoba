@@ -259,6 +259,14 @@ fn ankiconnect_collisions(state: State<AppState>) -> Result<Vec<ankideck::Source
 }
 
 #[tauri::command]
+fn resolve_ankiconnect_collision(state: State<AppState>, expected: ankideck::SourceCollision, selected_item_id: i64) -> Result<(), String> {
+    let _operation = AnkiOperation::begin(&state.anki_busy)?;
+    let mut conn = state.db.lock().map_err(to_err)?;
+    if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+    ankideck::resolve_collision(&mut conn, &expected, selected_item_id).map_err(to_err)
+}
+
+#[tauri::command]
 fn resolve_ankiconnect_conflict(state: State<AppState>, expected: ankideck::SourceConflict, source_uid: String) -> Result<(), String> {
     let _operation = AnkiOperation::begin(&state.anki_busy)?;
     let mut conn = state.db.lock().map_err(to_err)?;
@@ -978,6 +986,7 @@ pub fn run() {
             review_ankiconnect_mappings,
             ankiconnect_conflicts,
             ankiconnect_collisions,
+            resolve_ankiconnect_collision,
             resolve_ankiconnect_conflict,
             set_ankiconnect_decks,
             update_settings,
