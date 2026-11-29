@@ -651,6 +651,18 @@ pub struct SourceCollision {
     pub other: SourceContent,
     pub current_progress: CollisionProgress,
     pub other_progress: CollisionProgress,
+    pub revision: String,
+}
+
+fn collision_revision(conn: &Connection, ids: [i64; 2]) -> Result<String> {
+    let mut state = Vec::new();
+    for id in ids {
+        let item: (String, Option<String>) = conn.query_row("SELECT source_uid, audio_file FROM items WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut stmt = conn.prepare("SELECT s.source_uid, s.lesson, s.category, EXISTS(SELECT 1 FROM retired_sources r WHERE r.source_uid = s.source_uid), c.content FROM item_sources s LEFT JOIN anki_source_content c ON c.item_id = s.item_id AND c.source_uid = s.source_uid WHERE s.item_id = ?1 ORDER BY s.source_uid")?;
+        let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        state.push(json!({"item": item, "sources": rows, "choice": chosen_source(conn, id)?}));
+    }
+    Ok(hex::encode(Sha1::digest(serde_json::to_vec(&state)?)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -752,7 +764,7 @@ pub fn list_collisions(conn: &Connection) -> Result<Vec<SourceCollision>> {
         if let Some(incoming) = selected {
             let other: Option<i64> = conn.query_row("SELECT id FROM items WHERE dedup_key = ?1 AND id <> ?2", params![source_key(&incoming.content), id], |r| r.get(0)).optional()?;
             if let Some(other_item_id) = other {
-                collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)?, current_progress: collision_progress(conn, id)?, other_progress: collision_progress(conn, other_item_id)? });
+                collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)?, current_progress: collision_progress(conn, id)?, other_progress: collision_progress(conn, other_item_id)?, revision: collision_revision(conn, [id, other_item_id])? });
             }
         }
     }
@@ -1505,6 +1517,10 @@ mod tests {
         let stale = list_collisions(&conn).unwrap().remove(0);
         conn.execute("UPDATE srs_state SET reps = 5 WHERE item_id = 2", []).unwrap();
         assert!(resolve_collision(&mut conn, &stale, 2).is_err());
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        let stale_sources = list_collisions(&conn).unwrap().remove(0);
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:new-source')", []).unwrap();
+        assert!(resolve_collision(&mut conn, &stale_sources, 2).is_err());
         assert_eq!(db::count_items(&conn).unwrap(), 2);
         let current = list_collisions(&conn).unwrap().remove(0);
         resolve_collision(&mut conn, &current, 2).unwrap();

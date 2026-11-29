@@ -367,6 +367,7 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_srs_due ON srs_state(due_at);
         CREATE INDEX IF NOT EXISTS idx_review_answered ON review_log(answered_at);
+        CREATE INDEX IF NOT EXISTS idx_review_item ON review_log(item_id);
         CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(is_pattern);
         CREATE INDEX IF NOT EXISTS idx_item_sources_uid ON item_sources(source_uid);
         "#,

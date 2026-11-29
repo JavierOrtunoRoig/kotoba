@@ -264,6 +264,7 @@ export interface AnkiSourceCollision {
   other: AnkiSourceConflict["sources"][number]["content"];
   current_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
   other_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
+  revision: string;
 }
 
 export interface ReplacementCandidate {
