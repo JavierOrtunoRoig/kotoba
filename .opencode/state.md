@@ -5,9 +5,19 @@
   Missing or invalid media leaves previous audio intact and does not block new words;
   Settings reports affected notes and subsequent synchronizations retry them. A
   successful retry clears the audio-pending count. Matching active sources can update
-  or remove shared audio together; disagreements retain the previous audio and are
-  reported as pending. Sources without recorded media retain their existing audio.
+  or remove shared audio together; disagreements retain the previous audio until a
+  source is selected in Settings. Alternative source audio survives media cleanup.
+  Existing source records inherit the previously stored audio on upgrade.
   API reference: https://github.com/cjappl/anki-connect#retrievemediafile
+
+- **AnkiConnect mapping and source review (#49):** synchronization retains the last valid
+  content for notes whose type or fields need mapping while continuing compatible updates.
+  Settings can review mappings without replacing the deck. Conflicting shared sources are
+  presented for an explicit choice, with per-source content and the chosen source retained
+  across synchronizations. If the chosen source is retired, another choice is required;
+  changes made while a conflict is being reviewed invalidate the preview. When two words
+  with independent progress become identical, the user chooses which progress to keep;
+  the other word and its review history are archived without deletion.
 
 - **Link imported Anki decks (#48):** Settings previews matching imported words,
   their sources and study state before linking. Ambiguous sources require a choice;
@@ -28,7 +38,7 @@
   deleting study history. Returning notes recover their progress; shared words remain eligible
   while another source is active. The manual result reports additions, updates, retirements and
   pending conflicts or mappings. Failed reads preserve the previous snapshot. Questions already
-  shown keep their original content. Conflict resolution remains separate work in #49.
+  shown keep their original content. Source conflicts can be reviewed in Settings.
 
 - **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
   and its descendants, review note-type mappings and import text, tags and deck metadata for

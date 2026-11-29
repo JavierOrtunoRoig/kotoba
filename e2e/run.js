@@ -32,14 +32,21 @@ function run(args, env) {
 try {
   let ankiUnavailable = false;
   let mediaUnavailable = false;
+  let ankiMode = 'normal';
   fakeAnki = createHttpServer((request, response) => {
     if (request.url === '/media-fail' || request.url === '/media-ok') {
       mediaUnavailable = request.url === '/media-fail';
       response.end('ok');
       return;
     }
+    if (request.url === '/conflict' || request.url === '/mapping' || request.url === '/collision') {
+      ankiMode = request.url.slice(1);
+      response.end('ok');
+      return;
+    }
     if (request.url === '/offline' || request.url === '/online') {
       ankiUnavailable = request.url === '/offline';
+      if (!ankiUnavailable) ankiMode = 'normal';
       response.end('ok');
       return;
     }
@@ -67,6 +74,17 @@ try {
         modelNamesAndIds: { Basic: 123 },
         retrieveMediaFile: mediaUnavailable ? false : Buffer.from('audio').toString('base64'),
       };
+      if (ankiMode === 'conflict' || ankiMode === 'mapping' || ankiMode === 'collision') {
+        results.findCards.push(103);
+        results.cardsInfo.push({ cardId: 103, note: 203, deckName: 'Japanese::Lesson 1' });
+        results.notesInfo.push({ ...results.notesInfo[0], noteId: 203, tags: ['different'] });
+      }
+      if (ankiMode === 'mapping' || ankiMode === 'collision') {
+        results.notesInfo = results.notesInfo.map((note) => ({ ...note, fields: { ...note.fields, Extra: { value: '', order: 3 } } }));
+      }
+      if (ankiMode === 'collision') {
+        results.notesInfo[2].fields = { ...results.notesInfo[2].fields, Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 } };
+      }
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));
     });

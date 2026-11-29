@@ -252,6 +252,22 @@ export interface AnkiConnectSelection {
   known_decks?: string[] | null;
 }
 
+export interface AnkiSourceConflict {
+  item_id: number;
+  sources: { source_uid: string; content: { kanji: string | null; reading: string; meaning: string; gloss: string | null; lesson: string; category: string; tags: string; audio_file: string | null } }[];
+}
+
+export interface AnkiSourceCollision {
+  item_id: number;
+  other_item_id: number;
+  current: AnkiSourceConflict["sources"][number]["content"];
+  incoming: AnkiSourceConflict["sources"][number];
+  other: AnkiSourceConflict["sources"][number]["content"];
+  current_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
+  other_progress: { reps: number; lapses: number; interval_minutes: number; reviews: number; ease: number; due_at: number; max_interval_minutes: number };
+  revision: string;
+}
+
 export interface ReplacementCandidate {
   item_id: number; reading: string; meaning: string; sources: string[]; active_sources: string[];
   kanji: string | null; kanji_gloss: string | null; audio_file: string | null; lesson: string; category: string; tags: string;
@@ -276,6 +292,12 @@ export const api = {
   importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
     invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
   synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number; audio_pending: number; audio_conflicts: number }>("synchronize_ankiconnect"),
+  inspectAnkiMappings: () => invoke<ImportInspection>("inspect_ankiconnect_mappings"),
+  reviewAnkiMappings: (inspection: ImportInspection, mapping: ImportMapping) => invoke<{ added: number; updated: number; retired: number; pending: number }>("review_ankiconnect_mappings", { inspection, mapping }),
+  ankiConflicts: () => invoke<AnkiSourceConflict[]>("ankiconnect_conflicts"),
+  ankiCollisions: () => invoke<AnkiSourceCollision[]>("ankiconnect_collisions"),
+  resolveAnkiCollision: (expected: AnkiSourceCollision, selectedItemId: number) => invoke<void>("resolve_ankiconnect_collision", { expected, selectedItemId }),
+  resolveAnkiConflict: (expected: AnkiSourceConflict, sourceUid: string) => invoke<void>("resolve_ankiconnect_conflict", { expected, sourceUid }),
   setAnkiDecks: (decks: string[]) => invoke("set_ankiconnect_decks", { decks }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getSettings: () => invoke<Settings>("get_settings"),

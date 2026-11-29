@@ -289,6 +289,26 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             source_uid TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS anki_source_content (
+            source_uid TEXT NOT NULL,
+            item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            content TEXT NOT NULL,
+            PRIMARY KEY (item_id, source_uid)
+        );
+
+        CREATE TABLE IF NOT EXISTS anki_source_choices (
+            item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            source_uid TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS archived_anki_words (
+            item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            survivor_item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            original_source_uid TEXT NOT NULL,
+            original_dedup_key TEXT NOT NULL,
+            archived_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS study_resets (
             item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
             after_review_id INTEGER NOT NULL
@@ -347,6 +367,7 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_srs_due ON srs_state(due_at);
         CREATE INDEX IF NOT EXISTS idx_review_answered ON review_log(answered_at);
+        CREATE INDEX IF NOT EXISTS idx_review_item ON review_log(item_id);
         CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(is_pattern);
         CREATE INDEX IF NOT EXISTS idx_item_sources_uid ON item_sources(source_uid);
         "#,
@@ -1347,10 +1368,15 @@ pub fn clear_library(conn: &mut Connection) -> Result<()> {
 pub fn cleanup_media(conn: &Connection, media_dir: &Path) -> Result<usize> {
     let mut stmt =
         conn.prepare("SELECT audio_file FROM items WHERE audio_file IS NOT NULL AND audio_file <> ''")?;
-    let referenced: HashSet<String> = stmt
+    let mut referenced: HashSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .filter_map(|row| row.ok())
         .collect();
+    // Unselected source content must remain available if the user selects it later.
+    let mut stmt = conn.prepare("SELECT json_extract(content, '$.audio_file') FROM anki_source_content WHERE json_type(content, '$.audio_file') = 'text'")?;
+    for filename in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        referenced.insert(filename?);
+    }
 
     if !media_dir.exists() {
         return Ok(0);

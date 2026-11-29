@@ -217,6 +217,71 @@ async fn synchronize_ankiconnect(app: tauri::AppHandle) -> Result<ankideck::Sync
 }
 
 #[tauri::command]
+async fn inspect_ankiconnect_mappings(app: tauri::AppHandle) -> Result<models::ImportInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = AnkiOperation::begin(&state.anki_busy)?;
+        let selection = {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+            ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
+        };
+        let snapshot = ankideck::fetch_selection(&selection).map_err(to_err)?;
+        let conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? { return Err("AnkiConnect settings changed; try again".into()); }
+        ankideck::inspect(&conn, &selection.profile, &selection.deck, &snapshot).map_err(to_err)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn review_ankiconnect_mappings(app: tauri::AppHandle, inspection: models::ImportInspection, mapping: models::ImportMapping) -> Result<ankideck::SyncSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = AnkiOperation::begin(&state.anki_busy)?;
+        let selection = {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+            ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
+        };
+        let mut snapshot = ankideck::fetch_selection(&selection).map_err(to_err)?;
+        ankideck::fetch_import_audio(&mut snapshot, &selection.profile, &selection.deck, &inspection, &mapping, &state.media_dir).map_err(to_err)?;
+        let mut conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? { return Err("AnkiConnect settings changed; try again".into()); }
+        let summary = ankideck::review_mappings(&mut conn, &selection, &snapshot, &inspection, &mapping).map_err(to_err)?;
+        save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary}))?;
+        Ok(summary)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
+fn ankiconnect_conflicts(state: State<AppState>) -> Result<Vec<ankideck::SourceConflict>, String> {
+    let conn = state.db.lock().map_err(to_err)?;
+    ankideck::list_conflicts(&conn).map_err(to_err)
+}
+
+#[tauri::command]
+fn ankiconnect_collisions(state: State<AppState>) -> Result<Vec<ankideck::SourceCollision>, String> {
+    let conn = state.db.lock().map_err(to_err)?;
+    ankideck::list_collisions(&conn).map_err(to_err)
+}
+
+#[tauri::command]
+fn resolve_ankiconnect_collision(state: State<AppState>, expected: ankideck::SourceCollision, selected_item_id: i64) -> Result<(), String> {
+    let _operation = AnkiOperation::begin(&state.anki_busy)?;
+    let mut conn = state.db.lock().map_err(to_err)?;
+    if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+    ankideck::resolve_collision(&mut conn, &expected, selected_item_id).map_err(to_err)
+}
+
+#[tauri::command]
+fn resolve_ankiconnect_conflict(state: State<AppState>, expected: ankideck::SourceConflict, source_uid: String) -> Result<(), String> {
+    let _operation = AnkiOperation::begin(&state.anki_busy)?;
+    let mut conn = state.db.lock().map_err(to_err)?;
+    if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+    ankideck::resolve_conflict(&mut conn, &expected, &source_uid).map_err(to_err)
+}
+
+#[tauri::command]
 async fn set_ankiconnect_decks(app: tauri::AppHandle, decks: Vec<String>) -> Result<ankideck::SyncSummary, String> {
     tauri::async_runtime::spawn_blocking(move || sync_anki(&app, Some(decks))).await.map_err(to_err)?
 }
@@ -228,10 +293,12 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
 
 fn record_import_audio_pending(conn: &rusqlite::Connection, summary: &ImportSummary) -> Result<(), String> {
     if summary.audio_missing > 0 || summary.audio_conflicts > 0 {
+        let conflicts = ankideck::pending_conflict_notes(conn).map_err(to_err)?;
+        let collisions = ankideck::list_collisions(conn).map_err(to_err)?.len() as i64;
         save_anki_result(conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": {
             "added": summary.items_inserted, "updated": 0, "retired": 0,
-            "pending": summary.audio_missing + summary.audio_conflicts, "audio_pending": summary.audio_missing,
-            "audio_conflicts": summary.audio_conflicts
+            "pending": summary.audio_missing + conflicts + collisions, "audio_pending": summary.audio_missing,
+            "audio_conflicts": summary.audio_conflicts, "conflicts_pending": conflicts, "collisions_pending": collisions
         }}))?;
     }
     Ok(())
@@ -936,6 +1003,12 @@ pub fn run() {
             replace_ankiconnect_import,
             import_ankiconnect,
             synchronize_ankiconnect,
+            inspect_ankiconnect_mappings,
+            review_ankiconnect_mappings,
+            ankiconnect_conflicts,
+            ankiconnect_collisions,
+            resolve_ankiconnect_collision,
+            resolve_ankiconnect_conflict,
             set_ankiconnect_decks,
             update_settings,
             get_stats,
