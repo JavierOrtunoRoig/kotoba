@@ -86,6 +86,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   async function chooseAnkiProfile() {
     setCheckingConnection(true);
     setAnkiMessage("");
+    setConnection(null);
     setPendingAnkiProfile(null);
     setAnkiProfile(null);
     setAnkiDecks([]);

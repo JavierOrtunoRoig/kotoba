@@ -40,6 +40,7 @@ describe('AnkiConnect manual import', () => {
     await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
     await connect.click();
     await browser.waitUntil(async () => (await $('body').getText()).includes('AnkiConnect returned an HTTP error'), { timeout: 10000 });
+    assert.doesNotMatch(await $('body').getText(), /Conectado\. Perfil activo/);
     const afterFailure = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('bootstrap')));
     assert.equal(afterFailure.item_count, 2);
   });
