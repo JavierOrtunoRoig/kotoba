@@ -1,5 +1,13 @@
 # Project status
 
+- **AnkiConnect audio synchronization (#50):** mapped audio is retrieved read-only
+  and stored in the existing local, content-addressed media folder for offline practice.
+  Missing or invalid media leaves previous audio intact and does not block new words;
+  Settings reports affected notes and subsequent synchronizations retry them. A
+  successful retry clears the audio-pending count. An empty mapped audio field removes
+  audio from an unshared connected word; other active sources retain their audio.
+  API reference: https://github.com/cjappl/anki-connect#retrievemediafile
+
 - **Link imported Anki decks (#48):** Settings previews matching imported words,
   their sources and study state before linking. Ambiguous sources require a choice;
   unidentified imported sources are kept unless explicitly selected. Confirming resets
@@ -19,7 +27,7 @@
   deleting study history. Returning notes recover their progress; shared words remain eligible
   while another source is active. The manual result reports additions, updates, retirements and
   pending conflicts or mappings. Failed reads preserve the previous snapshot. Questions already
-  shown keep their original content. Conflict resolution and audio remain separate work in #49 and #50.
+  shown keep their original content. Conflict resolution remains separate work in #49.
 
 - **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
   and its descendants, review note-type mappings and import text, tags and deck metadata for
@@ -28,7 +36,7 @@
   Requests are read-only and a complete snapshot is required before writing. A different or
   unidentified profile is rejected. AnkiConnect exposes a profile name rather than a stable
   collection identity, so the confirmation warns that replacement with the same name cannot be
-  detected. Audio remains future work.
+  detected. Audio retrieval and recovery are covered by #50.
   API reference: https://github.com/cjappl/anki-connect/blob/master/README.md#getactiveprofile
 
 - **Word maturity and lesson dominance (#21):** lesson statistics expose five maturity states.

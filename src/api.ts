@@ -264,7 +264,7 @@ export interface ReplacementChoice { note_id: number; item_id: number; source_ui
 export const api = {
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
-  ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number } } | null>("ankiconnect_last_result"),
+  ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number; audio_pending?: number } } | null>("ankiconnect_last_result"),
   ankiDecks: (profile: string) => invoke<string[]>("ankiconnect_decks", { profile }),
   inspectAnkiDeck: (profile: string, deck: string) =>
     invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
@@ -274,7 +274,7 @@ export const api = {
     invoke<ImportSummary>("replace_ankiconnect_import", { profile, deck, inspection, mapping, expected, choices }),
   importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
     invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
-  synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number }>("synchronize_ankiconnect"),
+  synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number; audio_pending: number }>("synchronize_ankiconnect"),
   setAnkiDecks: (decks: string[]) => invoke("set_ankiconnect_decks", { decks }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getSettings: () => invoke<Settings>("get_settings"),

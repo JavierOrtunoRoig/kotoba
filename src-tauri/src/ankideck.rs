@@ -1,22 +1,25 @@
 //! Read-only snapshots and conservative initial imports from AnkiConnect.
 use crate::{
-    db, import,
+    db, import, media,
     models::{FieldMapping, ImportInspection, ImportMapping, ImportSummary, NoteTypeInfo},
     text,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     time::Duration,
 };
 
 const URL: &str = "http://127.0.0.1:8765";
 const CONFIG_KEY: &str = "ankiconnect_import";
 const MEMBERSHIP_KEY: &str = "ankiconnect_membership";
+const AUDIO_WARNING: &str = "Some audio could not be retrieved; it will be retried during synchronization.";
 
 /// Existing imported content that might correspond to a connected note.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -165,7 +168,31 @@ pub fn replace_imported(
                 conn.execute("INSERT INTO item_sources (item_id, source_uid, lesson, category) SELECT item_id, ?1, lesson, category FROM item_sources WHERE item_id = ?2 AND source_uid = ?3", params![uid, candidate.item_id, choice.source_uid])?;
             }
         }
-        import(conn, profile, deck, snapshot, inspection, mapping)
+        let mut summary = import(conn, profile, deck, snapshot, inspection, mapping)?;
+        for choice in choices.iter().filter(|choice| choice.note_id >= 0 && !choice.source_uid.is_empty()) {
+            match snapshot.audio.get(&choice.note_id) {
+                Some(AudioResult::Ready(filename, is_new)) => {
+                    let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
+                    let shared: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![choice.item_id, uid], |r| r.get(0))?;
+                    if shared {
+                        conn.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND (audio_file IS NULL OR audio_file = '')", params![filename, choice.item_id])?;
+                    } else {
+                        conn.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2", params![filename, choice.item_id])?;
+                    }
+                    if *is_new { summary.audio_extracted += 1; } else { summary.audio_reused += 1; }
+                },
+                Some(AudioResult::Missing) => summary.audio_missing += 1,
+                Some(AudioResult::Absent) => {
+                    let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
+                    conn.execute("UPDATE items SET audio_file = NULL WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![choice.item_id, uid])?;
+                },
+                None => (),
+            }
+        }
+        if summary.audio_missing > 0 && !summary.warnings.iter().any(|warning| warning == AUDIO_WARNING) {
+            summary.warnings.push(AUDIO_WARNING.into());
+        }
+        Ok(summary)
     })();
     match result {
         Ok(summary) => { conn.execute_batch("RELEASE replace_imported")?; Ok(summary) }
@@ -295,6 +322,15 @@ pub(crate) struct Snapshot {
     decks: BTreeMap<i64, String>,
     model_ids: BTreeMap<String, i64>,
     membership: BTreeMap<String, BTreeSet<i64>>,
+    #[serde(skip)]
+    audio: BTreeMap<i64, AudioResult>,
+}
+
+#[derive(Clone)]
+enum AudioResult {
+    Ready(String, bool),
+    Missing,
+    Absent,
 }
 
 struct Client {
@@ -303,6 +339,45 @@ struct Client {
 }
 
 impl Client {
+    fn load_audio(&self, snapshot: &mut Snapshot, selection: &Selection, media_dir: &Path) -> Result<()> {
+        let mut cache: BTreeMap<String, AudioResult> = BTreeMap::new();
+        for note in &snapshot.notes {
+            let (fields, values) = ordered_fields(note)?;
+            let Some(kind) = selection.types.iter().find(|kind| {
+                snapshot.model_ids.get(&note.model) == Some(&kind.mid)
+                    && kind.name == note.model && kind.fields == fields
+            }) else { continue };
+            let Some(index) = kind.mapping.audio else { continue };
+            let Some(value) = values.get(index) else { continue };
+            let Some(name) = import::sound_name(value) else {
+                snapshot.audio.insert(note.id, AudioResult::Absent);
+                continue;
+            };
+            let audio = if let Some(cached) = cache.get(&name) {
+                match cached { AudioResult::Ready(filename, _) => AudioResult::Ready(filename.clone(), false), AudioResult::Missing => AudioResult::Missing, AudioResult::Absent => unreachable!() }
+            } else {
+                let retrieved = (|| -> Result<(String, bool)> {
+                    let encoded: String = self.call("retrieveMediaFile", json!({"filename": name}))?;
+                    let bytes = STANDARD.decode(encoded).context("Invalid audio data")?;
+                    if bytes.is_empty() { bail!("Empty audio data"); }
+                    media::store_bytes(&bytes, &name, None, media_dir)?.context("Audio was not stored")
+                })();
+                let result = match retrieved { Ok((filename, is_new)) => AudioResult::Ready(filename, is_new), Err(_) => AudioResult::Missing };
+                cache.insert(name, result.clone());
+                result
+            };
+            snapshot.audio.insert(note.id, audio);
+        }
+        if !cache.is_empty() {
+            match self.profile() {
+                Ok(profile) if profile != selection.profile => bail!("The active Anki profile changed. Confirm the correct profile before importing."),
+                Err(_) => for result in snapshot.audio.values_mut() { if matches!(result, AudioResult::Ready(..)) { *result = AudioResult::Missing; } },
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+
     fn new(url: &str) -> Result<Self> {
         Ok(Self {
             http: reqwest::blocking::Client::builder()
@@ -374,7 +449,7 @@ impl Client {
         if !self.decks()?.iter().any(|name| name == deck) {
             if allow_missing {
                 self.require_profile(profile)?;
-                return Ok(Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new() });
+                return Ok(Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new(), audio: BTreeMap::new() });
             }
             bail!("Selected deck no longer exists");
         }
@@ -435,6 +510,7 @@ impl Client {
             decks,
             model_ids,
             membership: BTreeMap::new(),
+            audio: BTreeMap::new(),
         })
     }
 }
@@ -575,14 +651,36 @@ pub fn fetch(profile: &str, deck: &str) -> Result<Snapshot> {
     Client::new(&endpoint())?.snapshot(profile, deck)
 }
 
-pub fn fetch_selection(selection: &Selection) -> Result<Snapshot> {
-    fetch_selection_at(selection, &endpoint())
+pub fn fetch_selection_with_audio(selection: &Selection, media_dir: &Path) -> Result<Snapshot> {
+    fetch_selection_with_audio_at(selection, media_dir, &endpoint())
+}
+
+fn fetch_selection_with_audio_at(selection: &Selection, media_dir: &Path, url: &str) -> Result<Snapshot> {
+    let mut snapshot = fetch_selection_at(selection, url)?;
+    Client::new(url)?.load_audio(&mut snapshot, selection, media_dir)?;
+    Ok(snapshot)
+}
+
+fn selection_for_audio(profile: &str, deck: &str, inspection: &ImportInspection, mapping: &ImportMapping) -> Selection {
+    Selection {
+        profile: profile.into(), deck: deck.into(), decks: None, known_decks: None,
+        types: inspection.note_types.iter().filter_map(|info| {
+            mapping.note_types.iter().find(|entry| entry.mid == info.mid).map(|entry| SavedType {
+                mid: info.mid, name: info.name.clone(), fields: info.fields.clone(), mapping: entry.mapping.clone(),
+            })
+        }).collect(),
+    }
+}
+
+pub fn fetch_import_audio(snapshot: &mut Snapshot, profile: &str, deck: &str, inspection: &ImportInspection, mapping: &ImportMapping, media_dir: &Path) -> Result<()> {
+    let selection = selection_for_audio(profile, deck, inspection, mapping);
+    Client::new(&endpoint())?.load_audio(snapshot, &selection, media_dir)
 }
 
 fn fetch_selection_at(selection: &Selection, url: &str) -> Result<Snapshot> {
     let client = Client::new(url)?;
     client.require_profile(&selection.profile)?;
-    let mut combined = Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new() };
+    let mut combined = Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new(), audio: BTreeMap::new() };
     let mut seen: BTreeMap<i64, usize> = BTreeMap::new();
     for deck in selection.selected_decks() {
         let snapshot = client.snapshot_with_missing(&selection.profile, &deck, true)?;
@@ -613,6 +711,8 @@ pub struct SyncSummary {
     pub updated: i64,
     pub retired: i64,
     pub pending: i64,
+    #[serde(default)]
+    pub audio_pending: i64,
 }
 
 pub fn synchronize(
@@ -707,6 +807,12 @@ pub fn synchronize(
         let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
         let meaning_plain = text::normalize_key(&meaning);
         let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
+        let audio = match snapshot.audio.get(&note.id) {
+            Some(AudioResult::Ready(filename, _)) => Some(filename.as_str()),
+            Some(AudioResult::Missing) => { summary.pending += 1; summary.audio_pending += 1; None },
+            Some(AudioResult::Absent) => None,
+            None => None,
+        };
         if let Some(id) = existing {
             let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![id, uid], |r| r.get(0))?;
             let collision: bool = tx.query_row(
@@ -719,10 +825,19 @@ pub fn synchronize(
                 if !unchanged {
                     summary.pending += 1;
                 }
+                if unchanged && let Some(audio) = audio {
+                    tx.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND (audio_file IS NULL OR audio_file = '')", params![audio, id])?;
+                }
                 continue;
             }
-            summary.updated += tx.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12 AND (kanji IS NOT ?1 OR reading <> ?2 OR meaning <> ?3 OR kanji_gloss IS NOT ?5 OR lesson <> ?6 OR category <> ?7 OR tags <> ?8)", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, is_pattern, irregular, dedup_key, id])? as i64;
+            let text_updated = tx.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12 AND (kanji IS NOT ?1 OR reading <> ?2 OR meaning <> ?3 OR kanji_gloss IS NOT ?5 OR lesson <> ?6 OR category <> ?7 OR tags <> ?8)", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, is_pattern, irregular, dedup_key, id])?;
             tx.execute("UPDATE item_sources SET lesson = ?1, category = ?2 WHERE item_id = ?3 AND source_uid = ?4", params![lesson, category, id, uid])?;
+            let audio_updated = match snapshot.audio.get(&note.id) {
+                Some(AudioResult::Ready(filename, _)) => tx.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND audio_file IS NOT ?1", params![filename, id])?,
+                Some(AudioResult::Absent) => tx.execute("UPDATE items SET audio_file = NULL WHERE id = ?1 AND audio_file IS NOT NULL", [id])?,
+                _ => 0,
+            };
+            summary.updated += i64::from(text_updated > 0 || audio_updated > 0);
         } else {
             let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND (kanji IS NOT ?2 OR kanji_gloss IS NOT ?3 OR lesson <> ?4 OR category <> ?5 OR tags <> ?6))", params![dedup_key, (!kanji.is_empty()).then_some(kanji.as_str()), (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags], |r| r.get(0))?;
             if conflict {
@@ -736,7 +851,7 @@ pub fn synchronize(
                 meaning: &meaning,
                 meaning_plain: &meaning_plain,
                 kanji_gloss: (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()),
-                audio_file: None,
+                audio_file: audio,
                 lesson: &lesson,
                 category: &category,
                 tags: &tags,
@@ -745,7 +860,13 @@ pub fn synchronize(
                 dedup_key: &dedup_key,
             };
             match db::insert_item(&tx, &item)? {
-                db::InsertOutcome::Inserted | db::InsertOutcome::Merged => summary.added += 1,
+                db::InsertOutcome::Inserted => summary.added += 1,
+                db::InsertOutcome::Merged => {
+                    summary.added += 1;
+                    if let Some(audio) = audio {
+                        tx.execute("UPDATE items SET audio_file = ?1 WHERE dedup_key = ?2 AND (audio_file IS NULL OR audio_file = '')", params![audio, dedup_key])?;
+                    }
+                },
                 db::InsertOutcome::Skipped => summary.pending += 1,
             }
         }
@@ -856,14 +977,6 @@ pub fn import(
         ..Default::default()
     };
     let mut invalid_notes = 0;
-    if current.note_types.iter().any(|info| {
-        selection
-            .types
-            .iter()
-            .any(|kind| kind.mid == info.mid && kind.mapping.audio.is_some())
-    }) {
-        summary.warnings.push("Audio is not imported yet.".into());
-    }
     let tx = conn.savepoint()?;
     // Compare normalized forms as well as the exact dedup key. A legacy import may
     save_membership(&tx, &BTreeMap::from([(deck.to_string(), snapshot.notes.iter().map(|note| note.id).collect())]))?;
@@ -951,6 +1064,15 @@ pub fn import(
         let gloss = clean(get(map.gloss));
         let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
         let meaning_plain = text::normalize_key(&meaning);
+        let audio = match snapshot.audio.get(&note.id) {
+            Some(AudioResult::Ready(filename, is_new)) => {
+                if *is_new { summary.audio_extracted += 1; } else { summary.audio_reused += 1; }
+                Some(filename.as_str())
+            },
+            Some(AudioResult::Missing) => { summary.audio_missing += 1; None },
+            Some(AudioResult::Absent) => None,
+            None => None,
+        };
         let item = db::NewItem {
             source_uid: &source_uid,
             kanji: (!kanji.is_empty()).then_some(kanji.as_str()),
@@ -958,7 +1080,7 @@ pub fn import(
             meaning: &meaning,
             meaning_plain: &meaning_plain,
             kanji_gloss: (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()),
-            audio_file: None,
+            audio_file: audio,
             lesson: &lesson,
             category: &category,
             tags: &tags,
@@ -981,6 +1103,9 @@ pub fn import(
         summary.warnings.push(format!(
             "{invalid_notes} notes were skipped because they have no reading or meaning."
         ));
+    }
+    if summary.audio_missing > 0 {
+        summary.warnings.push(AUDIO_WARNING.into());
     }
     if summary.items_merged > 0 {
         summary.warnings.push(
@@ -1454,6 +1579,167 @@ mod tests {
         let membership = load_membership(&conn).unwrap();
         assert_eq!(membership.get("A"), Some(&BTreeSet::new()));
         assert!(!membership.contains_key("B"));
+    }
+
+    #[test]
+    fn synchronized_audio_is_available_for_offline_practice() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut responses = snapshot_responses();
+        for note in responses[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:cat.mp3]","order":2});
+        }
+        let (url, server) = fake_anki([responses.clone(), responses, vec![json!("YXVkaW8="), json!(6), json!("Japanese")]].concat());
+        let client = Client::new(&url).unwrap();
+        let initial = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &initial).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping {
+            mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        import(&mut conn, "Japanese", "Japanese", &initial, &inspection, &mapping).unwrap();
+        let selection = load_selection(&conn).unwrap().unwrap();
+        let mut snapshot = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut snapshot, &selection, media.path()).unwrap();
+        let result = synchronize(&mut conn, &selection, &snapshot).unwrap();
+        assert_eq!(result.pending, 0);
+        server.join().unwrap(); // Anki is no longer running.
+        let item = db::next_item(&conn, 0, false, 10, 0).unwrap().unwrap();
+        assert!(item.has_audio);
+        let filename: String = conn.query_row("SELECT audio_file FROM items WHERE id = ?1", [item.id], |row| row.get(0)).unwrap();
+        assert_eq!(std::fs::read(media.path().join(filename)).unwrap(), b"audio");
+    }
+
+    #[test]
+    fn media_failure_preserves_audio_adds_words_and_recovers_on_retry() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut initial = snapshot_responses();
+        for note in initial[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:old.mp3]","order":2});
+        }
+        let mut changed = initial.clone();
+        changed[3].as_array_mut().unwrap().push(json!(103));
+        changed[4].as_array_mut().unwrap().push(json!({"cardId":103,"note":203,"deckName":"Japanese"}));
+        for note in changed[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"]["value"] = json!("[sound:new.mp3]");
+        }
+        changed[5].as_array_mut().unwrap().push(json!({"noteId":203,"modelName":"Basic","tags":[],"fields":{
+            "Front":{"value":"horse","order":0},"Back":{"value":"equine","order":1},"Audio":{"value":"[sound:new.mp3]","order":2}
+        }}));
+        let (url, server) = fake_anki([initial, vec![json!("b2xk"),json!(6),json!("Japanese")], changed.clone(), vec![json!(false),json!(6),json!("Japanese")], changed, vec![json!("bmV3"),json!(6),json!("Japanese")]].concat());
+        let client = Client::new(&url).unwrap();
+        let mut first = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &first).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
+        client.load_audio(&mut first, &selection, media.path()).unwrap();
+        let imported = import(&mut conn, "Japanese", "Japanese", &first, &inspection, &mapping).unwrap();
+        assert_eq!(imported.audio_extracted + imported.audio_reused, 2);
+        let old_file: String = conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let mut failed = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut failed, &selection, media.path()).unwrap();
+        let result = synchronize(&mut conn, &selection, &failed).unwrap();
+        assert_eq!((result.added, result.pending), (1, 3));
+        assert_eq!(conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), old_file);
+        assert!(!db::all_items(&conn).unwrap().iter().find(|item| item.reading == "horse").unwrap().has_audio);
+        let mut retry = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut retry, &selection, media.path()).unwrap();
+        let recovered = synchronize(&mut conn, &selection, &retry).unwrap();
+        assert_eq!(recovered.pending, 0);
+        server.join().unwrap();
+        assert!(db::all_items(&conn).unwrap().iter().all(|item| item.has_audio));
+        let filename: String = conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(std::fs::read(media.path().join(filename)).unwrap(), b"new");
+    }
+
+    #[test]
+    fn coordinator_records_audio_failure_and_clears_it_after_recovery() {
+        use std::sync::{Mutex, atomic::AtomicBool};
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut responses = snapshot_responses();
+        for note in responses[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:voice.mp3]","order":2});
+        }
+        let (url, server) = fake_anki(responses.clone());
+        let initial = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &initial).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        import(&mut conn, "Japanese", "Japanese", &initial, &inspection, &mapping).unwrap();
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.ankiconnect_enabled = true;
+        db::save_settings(&conn, &settings).unwrap();
+        let state = crate::AppState { db: Mutex::new(conn), db_path: Default::default(), media_dir: media.path().into(), popup_visible: AtomicBool::new(false), widget_visible: AtomicBool::new(false), challenges: Mutex::new(Default::default()), anki_busy: AtomicBool::new(false) };
+        let sync_responses = |result: Value| [vec![json!(6),json!("Japanese")], responses.clone(), vec![json!(6),json!("Japanese"), result, json!(6),json!("Japanese")]].concat();
+        let (url, server) = fake_anki([sync_responses(json!(false)), sync_responses(json!("YXVkaW8="))].concat());
+        let failed = crate::sync_anki_with(&state, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
+        assert_eq!((failed.pending, failed.audio_pending), (2, 2));
+        let status: String = state.db.lock().unwrap().query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 2);
+        let recovered = crate::sync_anki_with(&state, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
+        assert_eq!((recovered.pending, recovered.audio_pending), (0, 0));
+        let requests = server.join().unwrap();
+        assert!(requests.iter().all(|request| ["version", "getActiveProfile", "deckNames", "findCards", "cardsInfo", "notesInfo", "modelNamesAndIds", "retrieveMediaFile"].contains(&request["action"].as_str().unwrap())));
+        let status: String = state.db.lock().unwrap().query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 0);
+        assert!(db::all_items(&state.db.lock().unwrap()).unwrap().iter().all(|item| item.has_audio));
+    }
+
+    #[test]
+    fn initial_import_reports_missing_audio_without_losing_words() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut responses = snapshot_responses();
+        for note in responses[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:broken.mp3]","order":2});
+        }
+        let (url, server) = fake_anki([responses, vec![json!("invalid base64"),json!(6),json!("Japanese")]].concat());
+        let client = Client::new(&url).unwrap();
+        let mut snapshot = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
+        client.load_audio(&mut snapshot, &selection, media.path()).unwrap();
+        let summary = import(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
+        assert_eq!((summary.items_inserted, summary.audio_missing), (2, 2));
+        assert!(summary.warnings.iter().any(|warning| warning == AUDIO_WARNING));
+        crate::record_import_audio_pending(&conn, &summary).unwrap();
+        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 2);
+        server.join().unwrap();
+        assert!(db::next_item(&conn, 0, false, 10, 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn removing_mapped_audio_updates_an_unshared_word() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut responses = snapshot_responses();
+        for note in responses[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"","order":2});
+        }
+        let (url, server) = fake_anki(responses);
+        let client = Client::new(&url).unwrap();
+        let mut snapshot = client.snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        import(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
+        conn.execute("UPDATE items SET audio_file = 'old.mp3' WHERE id = 1", []).unwrap();
+        let selection = load_selection(&conn).unwrap().unwrap();
+        client.load_audio(&mut snapshot, &selection, media.path()).unwrap();
+        let result = synchronize(&mut conn, &selection, &snapshot).unwrap();
+        assert_eq!((result.updated, result.pending), (1, 0));
+        assert!(!db::item_by_id(&conn, 1).unwrap().has_audio);
     }
 
     #[test]

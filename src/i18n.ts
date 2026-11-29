@@ -12,6 +12,8 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.": "Audio could not be retrieved for {count} notes; it will be retried on the next sync.",
+  "No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.": "Some audio could not be retrieved; it will be retried on the next sync.",
   "Campos de Anki": "Anki fields",
   "Facilidad: {ease} · vencimiento: {due}": "Ease: {ease} · due: {due}",
   "Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.": "Deck linked. {count} existing matches were skipped; kept words were not linked automatically.",
@@ -474,6 +476,8 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.": "{count} 件のノートの音声を取得できませんでした。次回の同期で再試行します。",
+  "No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.": "一部の音声を取得できませんでした。次回の同期で再試行します。",
   "Campos de Anki": "Anki のフィールド",
   "Facilidad: {ease} · vencimiento: {due}": "易しさ: {ease} · 期限: {due}",
   "Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.": "デッキを連携しました。既存の一致 {count} 件はスキップされ、保持した単語は自動的に連携されませんでした。",

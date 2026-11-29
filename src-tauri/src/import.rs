@@ -644,7 +644,7 @@ fn inspect_apkg(path: &Path) -> Result<ImportInspection> {
     })
 }
 
-fn sound_name(value: &str) -> Option<String> {
+pub(crate) fn sound_name(value: &str) -> Option<String> {
     let start = value.find("[sound:")? + "[sound:".len();
     let rest = &value[start..];
     let end = rest.find(']')?;
