@@ -28,6 +28,7 @@ export interface Settings {
   language: Language;
   new_per_day: number;
   new_mix_percent: number;
+  ankiconnect_enabled: boolean;
 }
 
 export type Theme = "auto" | "light" | "dark";
@@ -244,6 +245,7 @@ export interface ImportInspection {
 }
 
 export const api = {
+  checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) =>

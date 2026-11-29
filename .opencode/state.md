@@ -1,5 +1,11 @@
 # Project status
 
+- **AnkiConnect setup (#44):** Settings provides an opt-in connection check using the read-only
+  `version` and `getActiveProfile` actions. The API returns a profile name, not a stable collection
+  identifier; same-name replacement cannot be distinguished. Synchronization remains blocked until
+  a reliable identity policy is implemented. An unsupported profile action is reported as unverified.
+  API reference: https://github.com/cjappl/anki-connect/blob/master/README.md#getactiveprofile
+
 - **Word maturity and lesson dominance (#21):** lesson statistics expose five maturity states.
   Dominance requires no new words and the configured mature share; pattern inclusion follows
   settings. Migration 5 preserves the maximum interval and existing settings and achievements.

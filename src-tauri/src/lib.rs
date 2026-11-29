@@ -1,3 +1,4 @@
+mod ankiconnect;
 mod db;
 mod i18n;
 mod import;
@@ -73,6 +74,11 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
         stats,
         dev_build: cfg!(debug_assertions),
     })
+}
+
+#[tauri::command]
+async fn check_ankiconnect() -> Result<ankiconnect::ConnectionStatus, String> {
+    tauri::async_runtime::spawn_blocking(ankiconnect::check).await.map_err(to_err)?
 }
 
 #[tauri::command]
@@ -691,6 +697,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             get_settings,
+            check_ankiconnect,
             update_settings,
             get_stats,
             import_deck,

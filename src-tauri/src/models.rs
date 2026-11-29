@@ -40,6 +40,7 @@ pub struct Settings {
     pub new_per_day: i64,
     /// Percentage of new words when there are due reviews too (0 = reviews first).
     pub new_mix_percent: i64,
+    pub ankiconnect_enabled: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +68,7 @@ impl Default for Settings {
             language: "es".to_string(),
             new_per_day: 10,
             new_mix_percent: 0,
+            ankiconnect_enabled: false,
         }
     }
 }
