@@ -61,6 +61,8 @@ function Toggle({
 
 export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [settings, setSettings] = useState<Settings>(boot.settings);
+  const [connection, setConnection] = useState<string | null>(null);
+  const [checkingConnection, setCheckingConnection] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -367,6 +369,31 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         </div>
       </header>
 
+      <article className="panel">
+        <div className="panel-head"><div>
+          <h2>AnkiConnect</h2>
+          <p className="muted">{t("Inicia Anki con el complemento AnkiConnect instalado para comprobar la conexión.")}</p>
+        </div></div>
+        <div className="field">
+          <div><div className="field-label">{t("Activar AnkiConnect")}</div>
+            <div className="field-desc">{t("La sincronización aún no está disponible: el nombre del perfil no garantiza su identidad.")}</div></div>
+          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); }} label={t("Activar AnkiConnect")} />
+        </div>
+        <div className="field">
+          <div role="status">{connection}</div>
+          <button type="button" disabled={!settings.ankiconnect_enabled || checkingConnection} onClick={async () => {
+            setCheckingConnection(true);
+            try {
+              const result = await api.checkAnkiConnect();
+              setConnection(result.profile ? t("Conectado. Perfil activo: {profile}. Identidad no verificada; sincronización bloqueada.", { profile: result.profile }) : t("Conectado, pero no se puede identificar el perfil. Sincronización bloqueada."));
+            } catch (error) {
+              setConnection(String(error).includes("API version 6")
+                ? t("Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.")
+                : t("No se pudo conectar. Comprueba que Anki y AnkiConnect estén abiertos y vuelve a intentarlo."));
+            } finally { setCheckingConnection(false); }
+          }}>{t("Comprobar conexión")}</button>
+        </div>
+      </article>
       <article className="panel">
         <div className="panel-head">
           <div>

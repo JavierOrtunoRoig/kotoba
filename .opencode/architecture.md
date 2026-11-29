@@ -20,7 +20,7 @@
 └─────────────────────────────┘
 ```
 
-No network. The frontend only talks to Rust through commands; Rust is the only one that touches
+The frontend only talks to Rust through commands. Rust checks AnkiConnect on the local loopback interface when requested, and is the only one that touches
 SQLite and files.
 
 ## Rust modules (`src-tauri/src/`)

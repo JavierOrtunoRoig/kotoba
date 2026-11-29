@@ -12,6 +12,14 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.": "Update AnkiConnect and restart Anki; API version 6 is required.",
+  "Inicia Anki con el complemento AnkiConnect instalado para comprobar la conexión.": "Start Anki with the AnkiConnect add-on installed to check the connection.",
+  "Activar AnkiConnect": "Enable AnkiConnect",
+  "La sincronización aún no está disponible: el nombre del perfil no garantiza su identidad.": "Sync is not yet available: a profile name cannot guarantee its identity.",
+  "Conectado. Perfil activo: {profile}. Identidad no verificada; sincronización bloqueada.": "Connected. Active profile: {profile}. Identity unverified; sync blocked.",
+  "Conectado, pero no se puede identificar el perfil. Sincronización bloqueada.": "Connected, but the profile cannot be identified. Sync blocked.",
+  "No se pudo conectar. Comprueba que Anki y AnkiConnect estén abiertos y vuelve a intentarlo.": "Could not connect. Check that Anki and AnkiConnect are running and try again.",
+  "Comprobar conexión": "Check connection",
   "Domina una lección sin palabras nuevas y con el porcentaje requerido de palabras maduras.": "Dominate one lesson with no new words and the required percentage of mature words.",
   "Domina cinco lecciones sin palabras nuevas y con el porcentaje requerido de palabras maduras.": "Dominate five lessons with no new words and the required percentage of mature words.",
   "Maduras": "Mature",
@@ -425,6 +433,14 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.": "AnkiConnect を更新して Anki を再起動してください。API バージョン 6 が必要です。",
+  "Inicia Anki con el complemento AnkiConnect instalado para comprobar la conexión.": "接続を確認するには AnkiConnect をインストールして Anki を起動してください。",
+  "Activar AnkiConnect": "AnkiConnect を有効にする",
+  "La sincronización aún no está disponible: el nombre del perfil no garantiza su identidad.": "プロフィール名だけでは本人確認ができないため、同期はまだ利用できません。",
+  "Conectado. Perfil activo: {profile}. Identidad no verificada; sincronización bloqueada.": "接続済み。プロフィール: {profile}。識別未確認のため同期は停止中です。",
+  "Conectado, pero no se puede identificar el perfil. Sincronización bloqueada.": "接続済みですが、プロフィールを識別できません。同期は停止中です。",
+  "No se pudo conectar. Comprueba que Anki y AnkiConnect estén abiertos y vuelve a intentarlo.": "接続できません。Anki と AnkiConnect が起動しているか確認して再試行してください。",
+  "Comprobar conexión": "接続を確認",
   "Domina una lección sin palabras nuevas y con el porcentaje requerido de palabras maduras.": "新規単語がなく、成熟単語が必要な割合に達したレッスンを1つ制覇する。",
   "Domina cinco lecciones sin palabras nuevas y con el porcentaje requerido de palabras maduras.": "新規単語がなく、成熟単語が必要な割合に達したレッスンを5つ制覇する。",
   "Maduras": "成熟",
