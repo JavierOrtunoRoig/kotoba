@@ -125,9 +125,9 @@ flowchart LR
 Installers for the latest version are on
 [**Releases**](https://github.com/JavierOrtunoRoig/kotoba/releases):
 
-- `kotoba_0.3.0_x64-setup.exe` — NSIS installer, no administrator permissions. **Recommended**:
+- `kotoba_0.4.0_x64-setup.exe` — NSIS installer, no administrator permissions. **Recommended**:
   the automatic updater uses this format.
-- `kotoba_0.3.0_x64_en-US.msi` — classic Windows installer (requires administrator).
+- `kotoba_0.4.0_x64_en-US.msi` — classic Windows installer (requires administrator).
 
 > The binaries are not digitally signed yet, so Windows SmartScreen may ask for
 > confirmation the first time. You can also build it yourself with the instructions below.
@@ -158,8 +158,8 @@ npm run tauri build
 
 They end up in `src-tauri/target/release/bundle/`:
 
-- `msi/kotoba_0.3.0_x64_en-US.msi`
-- `nsis/kotoba_0.3.0_x64-setup.exe`
+- `msi/kotoba_0.4.0_x64_en-US.msi`
+- `nsis/kotoba_0.4.0_x64-setup.exe`
 
 ## First use
 
