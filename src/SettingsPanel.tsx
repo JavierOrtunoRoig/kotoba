@@ -13,6 +13,7 @@ import {
   type ImportMapping,
   type ImportProgress,
   type AnkiConnectSelection,
+  type ReplacementMatch,
   type Settings,
 } from "./api";
 import { applyAppearance } from "./appearance";
@@ -71,6 +72,8 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [savedAnki, setSavedAnki] = useState<AnkiConnectSelection | null>(null);
   const [ankiInspection, setAnkiInspection] = useState(false);
   const [ankiMessage, setAnkiMessage] = useState("");
+  const [replacement, setReplacement] = useState<{ mapping: ImportMapping; inspection: ImportInspection; matches: ReplacementMatch[] } | null>(null);
+  const [replacementSources, setReplacementSources] = useState<Record<number, string>>({});
   const [ankiLastResult, setAnkiLastResult] = useState<Awaited<ReturnType<typeof api.ankiLastResult>>>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -329,6 +332,18 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       setBusy(true);
       setAnkiMessage("");
       try {
+        const matches = await api.previewAnkiReplacement(ankiProfile, ankiDeck, mapping);
+        if (matches.length) {
+          const defaults: Record<number, string> = {};
+          for (const match of matches) {
+            if (match.uncertain) defaults[match.note_id] = "__keep__";
+          }
+          setReplacementSources(defaults);
+          setReplacement({ mapping, inspection, matches });
+          setInspection(null);
+          setAnkiInspection(false);
+          return;
+        }
         const summary = await api.importAnkiDeck(ankiProfile, ankiDeck, inspection, mapping);
         setSavedAnki(await api.ankiSelection());
         const warnings = summary.warnings.flatMap((warning) => {
@@ -366,6 +381,27 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       setBusy(false);
       setProgress(null);
     }
+  }
+
+  async function confirmReplacement() {
+    if (!replacement || !ankiProfile || !ankiDeck) return;
+    const choices = replacement.matches.map((match) => {
+      const source = replacementSources[match.note_id];
+      if (source === "__keep__") return { note_id: match.note_id, item_id: match.candidates[0].item_id, source_uid: "" };
+      if (!source) return null;
+      const [item_id, source_uid] = JSON.parse(source) as [number, string];
+      return { note_id: match.note_id, item_id, source_uid };
+    });
+    if (choices.some((choice) => !choice)) return;
+    setBusy(true);
+    try {
+      const summary = await api.replaceAnkiImport(ankiProfile, ankiDeck, replacement.inspection, replacement.mapping, replacement.matches, choices.filter((choice) => choice !== null));
+      setSavedAnki(await api.ankiSelection());
+      setReplacement(null);
+      setAnkiMessage(t("Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.", { count: summary.items_merged }));
+      await onChanged();
+    } catch (error) { setAnkiMessage(String(error)); }
+    finally { setBusy(false); }
   }
 
   async function exportBackup() {
@@ -498,13 +534,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         <div className="field">
           <div><div className="field-label">{t("Activar AnkiConnect")}</div>
             <div className="field-desc">{t("La importación es manual y mantiene el progreso de Anki independiente.")}</div></div>
-          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setPendingAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
+          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setReplacement(null); setConnection(null); setAnkiProfile(null); setPendingAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
         </div>
         <div className="field">
           <div role="status">{connection ?? (boot.settings.ankiconnect_enabled && ankiLastResult
             ? (ankiLastResult.error ? t("Último intento: conexión no disponible o sincronización pausada.") : t("Último intento: conectado."))
             : t("Estado de conexión desconocido."))}</div>
-          <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
+          <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection || !!replacement} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
         {settings.ankiconnect_enabled && !boot.settings.ankiconnect_enabled && <p className="muted small">{t("Guarda los ajustes para conectar.")}</p>}
         {pendingAnkiProfile && <div role="group" aria-label={t("Confirmar perfil de Anki")}>
@@ -522,11 +558,39 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>
-          <select id="anki-deck" value={ankiDeck} onChange={(event) => setAnkiDeck(event.currentTarget.value)}>
+          <select id="anki-deck" disabled={!!replacement} value={ankiDeck} onChange={(event) => setAnkiDeck(event.currentTarget.value)}>
             <option value="">{t("Selecciona un mazo")}</option>
             {ankiDecks.map((deck) => <option key={deck} value={deck}>{deck}</option>)}
           </select>
-          <button type="button" disabled={!ankiDeck || busy} onClick={() => void inspectAnki()}>{t("Revisar mapeo e importar")}</button>
+          <button type="button" disabled={!ankiDeck || busy || !!replacement} onClick={() => void inspectAnki()}>{t("Revisar mapeo e importar")}</button>
+        </div>}
+        {replacement && <div role="group" aria-label={t("Revisar reemplazo del mazo")}>
+          <h3>{t("Revisar reemplazo del mazo")}</h3>
+          <p>{t("Selecciona la fuente importada para cada palabra. El progreso se reiniciará salvo que otra fuente siga activa. Cancelar no cambia nada.")}</p>
+          {[false, true].map((uncertain) => replacement.matches.some((match) => match.uncertain === uncertain) && <details key={String(uncertain)} open={!uncertain}>
+            <summary>{uncertain ? t("Otras fuentes importadas sin identificar") : t("Posibles coincidencias y palabras ausentes")}</summary>
+          {replacement.matches.filter((match) => match.uncertain === uncertain).map((match) => {
+            const source = replacementSources[match.note_id] ?? "";
+            const selected = source && source !== "__keep__" ? JSON.parse(source) as [number, string] : null;
+            const candidate = match.candidates.find((item) => item.item_id === selected?.[0] && item.sources.includes(selected[1]));
+            return <div className="field" key={match.note_id}>
+              <div><strong>{match.reading}</strong> — {match.meaning} {match.missing && <span>{match.uncertain ? t("Origen no identificado; se conservará salvo que lo selecciones.") : t("No está en el mazo conectado.")}</span>}
+                {!match.missing && <details><summary>{t("Campos de Anki")}</summary>{match.connected_fields.map(([name, value]) => <div key={name}><strong>{name}:</strong> {value}</div>)}</details>}
+                {candidate && <div className="muted small">{t("Importada: {reading} — {meaning}", { reading: candidate.reading, meaning: candidate.meaning })}<br />{[candidate.kanji, candidate.kanji_gloss, candidate.lesson, candidate.category, candidate.tags, candidate.audio_file].filter(Boolean).join(" · ")}<br />
+                  {t("Repasos: {reviews} · aciertos programados: {reps} · fallos: {lapses} · intervalo: {interval} min", { reviews: candidate.reviews, reps: candidate.reps, lapses: candidate.lapses, interval: candidate.interval_minutes })}<br />
+                  {t("Facilidad: {ease} · vencimiento: {due}", { ease: candidate.ease, due: candidate.due_at ? new Date(candidate.due_at * 1000).toLocaleString(settings.language) : "—" })}<br />
+                  {candidate.active_sources.some((active) => active !== selected?.[1]) ? t("Otra fuente activa conserva el progreso.") : t("Este progreso se reiniciará.")}</div>}
+              </div>
+              <select aria-label={t("Fuente importada de {word}", { word: match.reading })} value={source} onChange={(event) => { const value = event.currentTarget.value; setReplacementSources((current) => ({ ...current, [match.note_id]: value })); }}>
+                <option value="">{t("Selecciona una fuente")}</option>
+                <option value="__keep__">{t("Conservar la palabra importada")}</option>
+                {match.candidates.flatMap((item) => item.sources.map((uid) => <option key={`${item.item_id}:${uid}`} value={JSON.stringify([item.item_id, uid])}>{match.missing ? `${t("Retirar fuente")}: ` : ""}{item.reading} — {item.meaning} · {uid.split("\u001f").join("::")}</option>))}
+              </select>
+            </div>;
+          })}
+          </details>)}
+          <button type="button" disabled={busy || replacement.matches.some((match) => !replacementSources[match.note_id])} onClick={() => void confirmReplacement()}>{t("Confirmar reemplazo")}</button>{" "}
+          <button type="button" disabled={busy} onClick={() => setReplacement(null)}>{t("Cancelar")}</button>
         </div>}
         {ankiMessage && <p role="status" className="muted small">{ankiMessage}</p>}
       </article>

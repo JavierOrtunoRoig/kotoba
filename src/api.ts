@@ -251,6 +251,16 @@ export interface AnkiConnectSelection {
   known_decks?: string[] | null;
 }
 
+export interface ReplacementCandidate {
+  item_id: number; reading: string; meaning: string; sources: string[]; active_sources: string[];
+  kanji: string | null; kanji_gloss: string | null; audio_file: string | null; lesson: string; category: string; tags: string;
+  reps: number; lapses: number; interval_minutes: number; ease: number; due_at: number; reviews: number;
+}
+export interface ReplacementMatch {
+  note_id: number; missing: boolean; uncertain: boolean; reading: string; meaning: string; note_snapshot: string; connected_fields: [string, string][]; candidates: ReplacementCandidate[];
+}
+export interface ReplacementChoice { note_id: number; item_id: number; source_uid: string }
+
 export const api = {
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
@@ -258,6 +268,10 @@ export const api = {
   ankiDecks: (profile: string) => invoke<string[]>("ankiconnect_decks", { profile }),
   inspectAnkiDeck: (profile: string, deck: string) =>
     invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
+  previewAnkiReplacement: (profile: string, deck: string, mapping: ImportMapping) =>
+    invoke<ReplacementMatch[]>("preview_ankiconnect_replacement", { profile, deck, mapping }),
+  replaceAnkiImport: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping, expected: ReplacementMatch[], choices: ReplacementChoice[]) =>
+    invoke<ImportSummary>("replace_ankiconnect_import", { profile, deck, inspection, mapping, expected, choices }),
   importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
     invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
   synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number }>("synchronize_ankiconnect"),

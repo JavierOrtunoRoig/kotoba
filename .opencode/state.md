@@ -1,5 +1,13 @@
 # Project status
 
+- **Link imported Anki decks (#48):** Settings previews matching imported words,
+  their sources and study state before linking. Ambiguous sources require a choice;
+  unidentified imported sources are kept unless explicitly selected. Confirming resets
+  the scheduling state only when no other active source remains, while retaining review
+  history. A changed snapshot or study state invalidates the preview and rolls back the
+  operation. The old import format does not always retain a deck identity, so those
+  sources need manual identification.
+
 - **AnkiConnect selection and automatic synchronization (#47):** connected decks
   can be selected independently, with deselected sources retired and restored without losing
   progress. Startup and 15-minute refreshes run silently; Settings shows the last result. A
@@ -16,11 +24,11 @@
 - **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
   and its descendants, review note-type mappings and import text, tags and deck metadata for
   independent practice. The selection and mappings are saved. Potential matches in the existing
-  library are skipped until the replacement flow is implemented; prior words and progress are kept.
+  library require the replacement preview; prior words and progress are kept until confirmation.
   Requests are read-only and a complete snapshot is required before writing. A different or
   unidentified profile is rejected. AnkiConnect exposes a profile name rather than a stable
   collection identity, so the confirmation warns that replacement with the same name cannot be
-  detected. Audio and replacement remain future work.
+  detected. Audio remains future work.
   API reference: https://github.com/cjappl/anki-connect/blob/master/README.md#getactiveprofile
 
 - **Word maturity and lesson dominance (#21):** lesson statistics expose five maturity states.
