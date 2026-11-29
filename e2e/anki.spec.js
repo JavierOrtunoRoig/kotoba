@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 
 describe('AnkiConnect manual import', () => {
   it('confirms the profile, imports a subdeck and preserves an existing word', async () => {
-    const settings = await $('button*=Ajustes');
+    await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
+    const firstRun = process.env.KOTOBA_E2E_PHASE === 'anki-first';
+    const settings = await $(firstRun ? 'button=Conectar AnkiConnect' : 'button*=Ajustes');
     await settings.waitForDisplayed({ timeout: 30000 });
     await settings.click();
     const enable = await $('button[role="switch"][aria-label="Activar AnkiConnect"]');
@@ -30,13 +32,14 @@ describe('AnkiConnect manual import', () => {
     try { await importButton.waitForEnabled({ timeout: 10000 }); }
     catch (error) { throw new Error(`${error.message}\nPage: ${await $('body').getText()}`); }
     await importButton.click();
-    await browser.waitUntil(async () => (await $('body').getText()).includes('Importadas 1 palabras; omitidas 1'), { timeout: 30000 });
+    const expectedSummary = firstRun ? 'Importadas 2 palabras; omitidas 0' : 'Importadas 1 palabras; omitidas 1';
+    await browser.waitUntil(async () => (await $('body').getText()).includes(expectedSummary), { timeout: 30000 });
     const selection = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
     assert.equal(selection.profile, 'Japanese');
     assert.equal(selection.deck, 'Japanese');
     assert.equal(selection.types[0].mapping.reading, 0);
     const challenge = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('next_challenge')));
-    assert.equal(challenge.item.reading, 'いぬ');
+    assert.ok(firstRun ? ['いぬ', 'ねこ'].includes(challenge.item.reading) : challenge.item.reading === 'いぬ');
     await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
     await connect.click();
     await browser.waitUntil(async () => (await $('body').getText()).includes('AnkiConnect returned an HTTP error'), { timeout: 10000 });

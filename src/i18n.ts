@@ -12,6 +12,7 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "Conectar AnkiConnect": "Connect AnkiConnect",
   "El audio aún no se importa.": "Audio is not imported yet.",
   "Se omitieron {count} notas sin lectura o significado.": "Skipped {count} notes without a reading or meaning.",
   "No se puede identificar el perfil activo.": "The active profile could not be identified.",
@@ -449,6 +450,7 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "Conectar AnkiConnect": "AnkiConnect に接続",
   "El audio aún no se importa.": "音声のインポートにはまだ対応していません。",
   "Se omitieron {count} notas sin lectura o significado.": "読みまたは意味のない {count} 件のノートを除外しました。",
   "No se puede identificar el perfil activo.": "現在のプロファイルを識別できません。",

@@ -122,10 +122,11 @@ export default function MainApp() {
     );
   }
 
-  if (boot.item_count === 0) {
+  if (boot.item_count === 0 && view !== "settings") {
     return (
       <ImportPanel
         language={boot.settings.language}
+        onConnectAnki={() => setView("settings")}
         onImported={async () => {
           await refresh();
           setView("practice");

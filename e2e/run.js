@@ -32,8 +32,8 @@ function run(args, env) {
 try {
   let ankiUnavailable = false;
   fakeAnki = createHttpServer((request, response) => {
-    if (request.url === '/offline') {
-      ankiUnavailable = true;
+    if (request.url === '/offline' || request.url === '/online') {
+      ankiUnavailable = request.url === '/offline';
       response.end('ok');
       return;
     }
@@ -76,9 +76,13 @@ try {
   const env = { ...process.env, CARGO_TARGET_DIR: target, KOTOBA_E2E_TARGET: target };
   await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
   Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}` });
-  for (const phase of ['import', 'history', 'anki']) {
+  for (const phase of ['anki-first', 'import', 'history', 'anki']) {
     console.log(`\nDesktop E2E phase: ${phase}`);
-    await run(['exec', '--', 'wdio', 'run', 'wdio.conf.js'], { ...env, KOTOBA_E2E_PHASE: phase });
+    const firstProfile = join(profile, 'first-run');
+    const phaseEnv = phase === 'anki-first'
+      ? { ...env, APPDATA: firstProfile, LOCALAPPDATA: firstProfile, WEBVIEW2_USER_DATA_FOLDER: join(firstProfile, 'webview') }
+      : env;
+    await run(['exec', '--', 'wdio', 'run', 'wdio.conf.js'], { ...phaseEnv, KOTOBA_E2E_PHASE: phase });
   }
 } catch (error) {
   const logs = join(profile, 'logs');
