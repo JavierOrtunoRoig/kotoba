@@ -12,6 +12,20 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "No se puede identificar el perfil activo.": "The active profile could not be identified.",
+  "El perfil activo no coincide con el perfil guardado. La importación está bloqueada.": "The active profile does not match the saved profile. Import is blocked.",
+  "¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.": "Confirm Anki profile ‘{profile}’? If its collection is replaced by another with the same name, kotoba cannot detect it.",
+  "Confirmar perfil de Anki": "Confirm Anki profile",
+  "Confirmar": "Confirm",
+  "Conectado. Perfil activo: {profile}.": "Connected. Active profile: {profile}.",
+  "Este mazo y sus submazos no contienen notas.": "This deck and its subdecks contain no notes.",
+  "Importadas {words} palabras; omitidas {skipped} coincidencias existentes o ambiguas. Para vincularlas será necesario el flujo de reemplazo.": "Imported {words} words; skipped {skipped} existing or ambiguous matches. Linking them requires the replacement flow.",
+  "La importación es manual y mantiene el progreso de Anki independiente.": "Import is manual and keeps Anki progress independent.",
+  "Guarda los ajustes para conectar.": "Save settings to connect.",
+  "Mazo guardado: {deck} · Perfil: {profile}": "Saved deck: {deck} · Profile: {profile}",
+  "Mazo y submazos": "Deck and subdecks",
+  "Selecciona un mazo": "Select a deck",
+  "Revisar mapeo e importar": "Review mapping and import",
   "Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.": "Update AnkiConnect and restart Anki; API version 6 is required.",
   "Inicia Anki con el complemento AnkiConnect instalado para comprobar la conexión.": "Start Anki with the AnkiConnect add-on installed to check the connection.",
   "Activar AnkiConnect": "Enable AnkiConnect",
@@ -433,6 +447,20 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "No se puede identificar el perfil activo.": "現在のプロファイルを識別できません。",
+  "El perfil activo no coincide con el perfil guardado. La importación está bloqueada.": "現在のプロファイルが保存済みのプロファイルと一致しないため、インポートを停止しました。",
+  "¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.": "Anki プロファイル「{profile}」を確認しますか？同じ名前の別のコレクションに置き換えても、kotoba は検出できません。",
+  "Confirmar perfil de Anki": "Anki プロファイルの確認",
+  "Confirmar": "確認",
+  "Conectado. Perfil activo: {profile}.": "接続済み。現在のプロファイル: {profile}。",
+  "Este mazo y sus submazos no contienen notas.": "このデッキとサブデッキにノートはありません。",
+  "Importadas {words} palabras; omitidas {skipped} coincidencias existentes o ambiguas. Para vincularlas será necesario el flujo de reemplazo.": "{words} 語をインポートし、既存または曖昧な一致 {skipped} 件を除外しました。関連付けには置換機能が必要です。",
+  "La importación es manual y mantiene el progreso de Anki independiente.": "インポートは手動で行い、Anki の学習状況は独立して維持されます。",
+  "Guarda los ajustes para conectar.": "接続するには設定を保存してください。",
+  "Mazo guardado: {deck} · Perfil: {profile}": "保存済みデッキ: {deck} · プロファイル: {profile}",
+  "Mazo y submazos": "デッキとサブデッキ",
+  "Selecciona un mazo": "デッキを選択",
+  "Revisar mapeo e importar": "対応関係を確認してインポート",
   "Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.": "AnkiConnect を更新して Anki を再起動してください。API バージョン 6 が必要です。",
   "Inicia Anki con el complemento AnkiConnect instalado para comprobar la conexión.": "接続を確認するには AnkiConnect をインストールして Anki を起動してください。",
   "Activar AnkiConnect": "AnkiConnect を有効にする",

@@ -244,8 +244,19 @@ export interface ImportInspection {
   media_folder: string | null;
 }
 
+export interface AnkiConnectSelection {
+  profile: string;
+  deck: string;
+}
+
 export const api = {
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
+  ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
+  ankiDecks: (profile: string) => invoke<string[]>("ankiconnect_decks", { profile }),
+  inspectAnkiDeck: (profile: string, deck: string) =>
+    invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
+  importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
+    invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) =>

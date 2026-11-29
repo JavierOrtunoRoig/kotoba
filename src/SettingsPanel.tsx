@@ -63,6 +63,12 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [settings, setSettings] = useState<Settings>(boot.settings);
   const [connection, setConnection] = useState<string | null>(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
+  const [ankiProfile, setAnkiProfile] = useState<string | null>(null);
+  const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
+  const [ankiDeck, setAnkiDeck] = useState("");
+  const [savedAnki, setSavedAnki] = useState<{ profile: string; deck: string } | null>(null);
+  const [ankiInspection, setAnkiInspection] = useState(false);
+  const [ankiMessage, setAnkiMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -71,6 +77,53 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [inspection, setInspection] = useState<ImportInspection | null>(null);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const t = useT(settings.language);
+
+  useEffect(() => {
+    api.ankiSelection().then(setSavedAnki).catch(() => undefined);
+  }, []);
+
+  async function chooseAnkiProfile() {
+    setCheckingConnection(true);
+    setAnkiMessage("");
+    try {
+      const result = await api.checkAnkiConnect();
+      if (!result.profile) throw new Error(t("No se puede identificar el perfil activo."));
+      if (savedAnki && savedAnki.profile !== result.profile) {
+        throw new Error(t("El perfil activo no coincide con el perfil guardado. La importación está bloqueada."));
+      }
+      const confirmed = await ask(t("¿Confirmas el perfil de Anki «{profile}»? Si sustituyes su colección por otra con el mismo nombre, kotoba no podrá detectarlo.", { profile: result.profile }), {
+        title: t("Confirmar perfil de Anki"), kind: "warning", okLabel: t("Confirmar"), cancelLabel: t("Cancelar"),
+      });
+      if (!confirmed) return;
+      const decks = await api.ankiDecks(result.profile);
+      setAnkiProfile(result.profile);
+      setAnkiDecks(decks);
+      setAnkiDeck(savedAnki && decks.includes(savedAnki.deck) ? savedAnki.deck : "");
+      setConnection(t("Conectado. Perfil activo: {profile}.", { profile: result.profile }));
+    } catch (error) {
+      setAnkiProfile(null);
+      setAnkiDecks([]);
+      setAnkiMessage(String(error));
+    } finally {
+      setCheckingConnection(false);
+    }
+  }
+
+  async function inspectAnki() {
+    if (!ankiProfile || !ankiDeck) return;
+    setBusy(true);
+    setAnkiMessage("");
+    try {
+      const result = await api.inspectAnkiDeck(ankiProfile, ankiDeck);
+      if (!result.note_types.length) throw new Error(t("Este mazo y sus submazos no contienen notas."));
+      setAnkiInspection(true);
+      setInspection(result);
+    } catch (error) {
+      setAnkiMessage(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     const unlisten = listen<ImportProgress>("import:progress", (event) => {
@@ -225,6 +278,21 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   }
 
   async function runMappedImport(mapping: ImportMapping) {
+    if (ankiInspection && inspection && ankiProfile && ankiDeck) {
+      setBusy(true);
+      setAnkiMessage("");
+      try {
+        const summary = await api.importAnkiDeck(ankiProfile, ankiDeck, inspection, mapping);
+        setSavedAnki({ profile: ankiProfile, deck: ankiDeck });
+        setAnkiMessage(t("Importadas {words} palabras; omitidas {skipped} coincidencias existentes o ambiguas. Para vincularlas será necesario el flujo de reemplazo.", { words: summary.items_inserted, skipped: summary.items_merged }));
+        setInspection(null);
+        setAnkiInspection(false);
+        await onChanged();
+      } catch (error) {
+        setAnkiMessage(String(error));
+      } finally { setBusy(false); }
+      return;
+    }
     if (!pendingPath) return;
     setBusy(true);
     setProgress(null);
@@ -376,23 +444,24 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         </div></div>
         <div className="field">
           <div><div className="field-label">{t("Activar AnkiConnect")}</div>
-            <div className="field-desc">{t("La sincronización aún no está disponible: el nombre del perfil no garantiza su identidad.")}</div></div>
-          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); }} label={t("Activar AnkiConnect")} />
+            <div className="field-desc">{t("La importación es manual y mantiene el progreso de Anki independiente.")}</div></div>
+          <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
         </div>
         <div className="field">
           <div role="status">{connection}</div>
-          <button type="button" disabled={!settings.ankiconnect_enabled || checkingConnection} onClick={async () => {
-            setCheckingConnection(true);
-            try {
-              const result = await api.checkAnkiConnect();
-              setConnection(result.profile ? t("Conectado. Perfil activo: {profile}. Identidad no verificada; sincronización bloqueada.", { profile: result.profile }) : t("Conectado, pero no se puede identificar el perfil. Sincronización bloqueada."));
-            } catch (error) {
-              setConnection(String(error).includes("API version 6")
-                ? t("Actualiza AnkiConnect y reinicia Anki; se necesita la versión 6 de la API.")
-                : t("No se pudo conectar. Comprueba que Anki y AnkiConnect estén abiertos y vuelve a intentarlo."));
-            } finally { setCheckingConnection(false); }
-          }}>{t("Comprobar conexión")}</button>
+          <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
+        {settings.ankiconnect_enabled && !boot.settings.ankiconnect_enabled && <p className="muted small">{t("Guarda los ajustes para conectar.")}</p>}
+        {savedAnki && <p className="muted small">{t("Mazo guardado: {deck} · Perfil: {profile}", savedAnki)}</p>}
+        {ankiProfile && <div className="field">
+          <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>
+          <select id="anki-deck" value={ankiDeck} onChange={(event) => setAnkiDeck(event.currentTarget.value)}>
+            <option value="">{t("Selecciona un mazo")}</option>
+            {ankiDecks.map((deck) => <option key={deck} value={deck}>{deck}</option>)}
+          </select>
+          <button type="button" disabled={!ankiDeck || busy} onClick={() => void inspectAnki()}>{t("Revisar mapeo e importar")}</button>
+        </div>}
+        {ankiMessage && <p role="status" className="muted small">{ankiMessage}</p>}
       </article>
       <article className="panel">
         <div className="panel-head">
@@ -1075,9 +1144,11 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           inspection={inspection}
           language={settings.language}
           busy={busy}
+          error={ankiInspection ? ankiMessage : null}
           onCancel={() => {
             setInspection(null);
             setPendingPath(null);
+            setAnkiInspection(false);
           }}
           onImport={runMappedImport}
         />

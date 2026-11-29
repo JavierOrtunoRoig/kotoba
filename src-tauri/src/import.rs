@@ -414,7 +414,7 @@ fn suggest_mapping(fields: &[String], width: usize) -> FieldMapping {
     suggest_field_mapping(fields, width, false)
 }
 
-fn suggest_apkg_mapping(fields: &[String], width: usize) -> FieldMapping {
+pub(crate) fn suggest_apkg_mapping(fields: &[String], width: usize) -> FieldMapping {
     suggest_field_mapping(fields, width, true)
 }
 
@@ -481,7 +481,7 @@ fn preview(value: &str) -> String {
 }
 
 /// Reveals Anki's text deletions, including nested deletions, and discards hints.
-fn reveal_cloze(input: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn reveal_cloze(input: &str) -> std::borrow::Cow<'_, str> {
     let Some(first) = input.find("{{c") else {
         return input.into();
     };
@@ -653,7 +653,7 @@ fn sound_name(value: &str) -> Option<String> {
     }
 }
 
-fn parse_deck(name: &str) -> (String, String) {
+pub(crate) fn parse_deck(name: &str) -> (String, String) {
     let parts: Vec<&str> = name.split('\u{1f}').map(str::trim).collect();
     match parts.len() {
         0 => (String::new(), String::new()),

@@ -1,9 +1,13 @@
 # Project status
 
-- **AnkiConnect setup (#44):** Settings provides an opt-in connection check using the read-only
-  `version` and `getActiveProfile` actions. The API returns a profile name, not a stable collection
-  identifier; same-name replacement cannot be distinguished. Synchronization remains blocked until
-  a reliable identity policy is implemented. An unsupported profile action is reported as unverified.
+- **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
+  and its descendants, review note-type mappings and import text, tags and deck metadata for
+  independent practice. The selection and mappings are saved. Potential matches in the existing
+  library are skipped until the replacement flow is implemented; prior words and progress are kept.
+  Requests are read-only and a complete snapshot is required before writing. A different or
+  unidentified profile is rejected. AnkiConnect exposes a profile name rather than a stable
+  collection identity, so the confirmation warns that replacement with the same name cannot be
+  detected. Automatic synchronization, audio and replacement remain future work.
   API reference: https://github.com/cjappl/anki-connect/blob/master/README.md#getactiveprofile
 
 - **Word maturity and lesson dominance (#21):** lesson statistics expose five maturity states.
