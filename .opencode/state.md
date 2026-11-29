@@ -1,5 +1,11 @@
 # Project status
 
+- **AnkiConnect selection and automatic synchronization (#47, in progress):** connected decks
+  can be selected independently, with deselected sources retired and restored without losing
+  progress. Startup and 15-minute refreshes run silently; Settings shows the last result. A
+  different or unidentified profile prevents applying a snapshot. Further scheduling and UI
+  verification is pending before this work is complete.
+
 - **Manual AnkiConnect synchronization (#46):** a complete read of the selected deck and its
   descendants can update known notes, add unambiguous new words and retire missing sources without
   deleting study history. Returning notes recover their progress; shared words remain eligible

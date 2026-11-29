@@ -28,7 +28,20 @@ pub(crate) fn endpoint() -> String {
 pub struct Selection {
     pub profile: String,
     pub deck: String,
+    #[serde(default)]
+    pub decks: Option<Vec<String>>,
+    #[serde(default)]
+    pub known_decks: Option<Vec<String>>,
     pub types: Vec<SavedType>,
+}
+
+impl Selection {
+    pub fn selected_decks(&self) -> Vec<String> {
+        self.decks.clone().unwrap_or_else(|| vec![self.deck.clone()])
+    }
+    pub fn known_decks(&self) -> Vec<String> {
+        self.known_decks.clone().unwrap_or_else(|| self.selected_decks())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -300,7 +313,28 @@ pub fn fetch(profile: &str, deck: &str) -> Result<Snapshot> {
     Client::new(&endpoint())?.snapshot(profile, deck)
 }
 
-#[derive(Debug, Default, Serialize)]
+pub fn fetch_selection(selection: &Selection) -> Result<Snapshot> {
+    fetch_selection_at(selection, &endpoint())
+}
+
+fn fetch_selection_at(selection: &Selection, url: &str) -> Result<Snapshot> {
+    let client = Client::new(url)?;
+    client.require_profile(&selection.profile)?;
+    let mut combined = Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new() };
+    let mut seen = BTreeSet::new();
+    for deck in selection.selected_decks() {
+        let snapshot = client.snapshot(&selection.profile, &deck)?;
+        for note in snapshot.notes {
+            if seen.insert(note.id) { combined.notes.push(note); }
+        }
+        combined.decks.extend(snapshot.decks);
+        combined.model_ids.extend(snapshot.model_ids);
+    }
+    client.require_profile(&selection.profile)?;
+    Ok(combined)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SyncSummary {
     pub added: i64,
     pub updated: i64,
@@ -315,6 +349,7 @@ pub fn synchronize(
 ) -> Result<SyncSummary> {
     let mut summary = SyncSummary::default();
     let tx = conn.transaction()?;
+    tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
     let prefix = format!("ankiconnect:{}:", selection.profile);
     let seen: BTreeSet<String> = snapshot
         .notes
@@ -537,6 +572,8 @@ pub fn import(
     let selection = Selection {
         profile: profile.into(),
         deck: deck.into(),
+        decks: Some({ let mut decks = saved.as_ref().map(Selection::selected_decks).unwrap_or_default(); if !decks.iter().any(|d| d == deck) { decks.push(deck.into()); } decks }),
+        known_decks: Some({ let mut decks = saved.as_ref().map(Selection::known_decks).unwrap_or_default(); if !decks.iter().any(|d| d == deck) { decks.push(deck.into()); } decks }),
         types,
     };
     let mut summary = ImportSummary {
@@ -766,6 +803,34 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         db::migrate(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn deselection_and_reselection_preserve_progress() {
+        let mut conn = database();
+        let (url, server) = fake_anki([
+            snapshot_responses(), snapshot_responses(),
+            vec![json!(6), json!("Japanese"), json!(6), json!("Japanese")],
+            [vec![json!(6), json!("Japanese")], snapshot_responses(), vec![json!(6), json!("Japanese")]].concat(),
+        ].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping {
+            mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() }
+        }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 1440, 1440)", []).unwrap();
+        let mut selection = load_selection(&conn).unwrap().unwrap();
+        selection.decks = Some(vec![]);
+        let snapshot = fetch_selection_at(&selection, &url).unwrap();
+        synchronize(&mut conn, &selection, &snapshot).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 0);
+        selection.decks = Some(vec!["Japanese".into()]);
+        let snapshot = fetch_selection_at(&selection, &url).unwrap();
+        synchronize(&mut conn, &selection, &snapshot).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        let interval: i64 = conn.query_row("SELECT interval_minutes FROM srs_state WHERE item_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(interval, 1440);
+        server.join().unwrap();
     }
 
     #[test]
@@ -1178,6 +1243,24 @@ mod tests {
         server.join().unwrap();
         assert_eq!(db::count_items(&conn).unwrap(), 0);
         assert!(load_selection(&conn).unwrap().is_none());
+    }
+
+    #[test]
+    fn selection_refresh_rejects_changed_profile_and_disconnection() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses(), vec![json!(6), json!("Other")]].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping {
+            mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() }
+        }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        let selection = load_selection(&conn).unwrap().unwrap();
+        assert!(fetch_selection_at(&selection, &url).is_err());
+        server.join().unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        assert!(fetch_selection_at(&selection, &url).is_err());
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        assert_eq!(load_selection(&conn).unwrap().unwrap().selected_decks(), vec!["Japanese"]);
     }
 
     #[test]
