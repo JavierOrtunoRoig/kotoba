@@ -4,6 +4,18 @@ All notable changes to kotoba are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.0 - 2026-11-29
+
+### Features
+
+- Connect to AnkiConnect locally and synchronize selected decks and subdecks
+  without changing the Anki collection or its scheduling.
+- Keep vocabulary available offline, synchronize automatically or on demand,
+  and retain progress when notes are retired or restored.
+- Review field mappings and source conflicts, and replace previous imports with
+  an explicit confirmation while preserving progress from other active sources.
+- Synchronize audio and retry failed downloads without discarding valid content.
+
 ## 0.3.0 - 2026-11-27
 
 ### Features
