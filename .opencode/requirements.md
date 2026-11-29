@@ -154,7 +154,7 @@ Functional requirements use `RF-xx`; non-functional ones, `RNF-xx`. Future-phase
 
 ## RNF-02 — Privacy
 
-- [x] No network, no telemetry, no accounts.
+- [x] No telemetry or accounts; automatic update checks use the network.
 - [x] All content lives on the user's machine.
 
 ## RNF-03 — Do not interrupt

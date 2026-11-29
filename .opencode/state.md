@@ -13,7 +13,7 @@
   dominated only with no new items and at or above the threshold. New installations default
   to 80%; stored thresholds are retained.
 
-Last verification: **2026-11-25**.
+Status and issue tracker last reviewed: **2026-11-29**. Historical measurements and manual checks below have not been repeated.
 
 **Public repository:** <https://github.com/JavierOrtunoRoig/kotoba> (code under MIT).
 
@@ -21,7 +21,7 @@ Last verification: **2026-11-25**.
 - Versioned agent configuration (`AGENTS.md`, `opencode.jsonc`, `.mcp.json`,
   `skills-lock.json`); the local `.codegraph/` index stays ignored.
 - CI and releases in `.github/workflows/`: `ci.yml` validates TypeScript and Rust on every push/PR, and
-  `release.yml` publishes MSI and NSIS when pushing a `v*` tag. Release `v0.2.0` published (MSI + NSIS signed with `.sig` and `latest.json` in the release).
+  `release.yml` publishes MSI and NSIS when pushing a `v*` tag. Release `v0.3.0` published with MSI, NSIS, updater `.sig` files and `latest.json`. Windows installer code signing remains open in #14.
 - **Dependabot up to date (2026-11-21):** the 7 PRs from the first round are merged. `rand` 0.10
   forced migrating the scheduler to `rand::rng().random_range()` with the `RngExt` trait; `zip` 9,
   `zstd` 0.14, `sha1` 0.11, `windows-sys` 0.61, TypeScript 7 and the updated actions without
@@ -84,7 +84,7 @@ Completed in the phase:
 Phase 1 still works: import, bidirectional review, tray, scheduler, popup,
 progress and settings.
 
-**Phase 3 — Extras: in progress.** R3-04a (gamification) completed:
+**Phase 3 — Extras: in progress.** R3-04a/b/c (gamification) completed:
 
 - `profile` record with XP, level and best streak (migration v2).
 - XP only for correct answers weighted by `quality`; levels by thresholds.
@@ -92,6 +92,8 @@ progress and settings.
 - Opt-in weekly goal notification, subject to pause/DND/full screen.
 
 ## Verified metrics
+
+These are historical measurements, not a fresh test run.
 
 | Metric | Value |
 |---|---|
@@ -185,6 +187,8 @@ progress and settings.
 
 ## Test data on the machine
 
+Historical snapshot; the current local profile may have changed.
+
 The app has the deck imported in `%APPDATA%\com.kotoba.app` and **3 test reviews**, **9 XP**,
 level 1 “Seed”, streak/best 1, **1 achievement** (`first_step`), **946 new available**,
 **3 new today out of 10**, 0 due reviews and 0 savers. Weekly goal 30, dominance per
@@ -228,8 +232,7 @@ $env:Path = "C:\Users\Javier\scoop\apps\nodejs-lts\current;$env:Path"
 
 1. **Close Phase 1-2 loose ends:** #12 real autostart and #13 real full screen (manual
    verification, no code).
-2. **Phase 3:** #9 third-party decks; then a grill session for
-   AnkiConnect.
+2. **Phase 3:** define the scope of AnkiConnect before creating a spec; more content remains a future idea. Third-party deck support was completed in #9.
 3. **Distribution:** #14 installer signing.
 
 ## How to update this document

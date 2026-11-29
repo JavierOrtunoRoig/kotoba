@@ -48,6 +48,6 @@ The product vision still lives in [`../docs/plan.md`](../docs/plan.md).
   flexible streak with lifelines, weekly goal, 16 achievements and per-lesson mastery.
 - Real import of the `Genki 1.apkg` deck: **1,076 notes → 1,012 items**, **827 audio files**,
   **66 templates**.
-- Windows only, Tauri 2 + React 19 + SQLite, no network.
-- Pending: AnkiConnect, more decks and installer signing.
-- CI and releases in `.github/workflows/`; the `v0.1.1` tag generates MSI and NSIS.
+- Windows only, Tauri 2 + React 19 + SQLite; update checks use the network.
+- Pending: real-boot autostart verification (#12), real fullscreen verification (#13), installer signing (#14), AnkiConnect and more content.
+- CI and releases in `.github/workflows/`; the latest release, `v0.3.0`, includes MSI and NSIS installers and updater signatures.
