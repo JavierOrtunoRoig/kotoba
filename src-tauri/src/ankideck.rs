@@ -869,6 +869,50 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_refresh_respects_settings_selection_and_connection_failures() {
+        use std::cell::Cell;
+        use std::sync::{Mutex, atomic::AtomicBool};
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.ankiconnect_enabled = true;
+        db::save_settings(&conn, &settings).unwrap();
+        let state = crate::AppState { db: Mutex::new(conn), db_path: Default::default(), media_dir: Default::default(), popup_visible: AtomicBool::new(false), widget_visible: AtomicBool::new(false), challenges: Mutex::new(Default::default()), anki_busy: AtomicBool::new(false) };
+        let clock = Cell::new(std::time::Duration::ZERO);
+        let (url, server) = fake_anki([vec![json!(6), json!("Japanese")], snapshot_responses(), vec![json!(6), json!("Japanese")]].concat());
+        crate::anki_schedule_step(|| clock.get(), || { crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
+        server.join().unwrap();
+        assert_eq!(clock.get().as_secs(), 900);
+        {
+            let conn = state.db.lock().unwrap();
+            settings.ankiconnect_enabled = false;
+            db::save_settings(&conn, &settings).unwrap();
+        }
+        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |_| panic!("disabled sync contacted Anki")).is_err()); }, |delay| clock.set(clock.get() + delay));
+        {
+            let conn = state.db.lock().unwrap();
+            settings.ankiconnect_enabled = true;
+            db::save_settings(&conn, &settings).unwrap();
+        }
+        let (url, server) = fake_anki(vec![json!(6), json!("Other")]);
+        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
+        server.join().unwrap();
+        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
+        assert_eq!(clock.get().as_secs(), 3600);
+        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 2);
+        crate::sync_anki_with(&state, Some(vec![]), |selection| fetch_selection_at(selection, &url)).unwrap();
+        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 0);
+        let (url, server) = fake_anki(vec![json!(6), json!("Japanese"), json!(6), json!("Japanese")]);
+        crate::anki_schedule_step(|| clock.get(), || { crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
+        server.join().unwrap();
+        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 0);
+    }
+
+    #[test]
     fn overlapping_decks_are_combined_and_partial_reads_fail() {
         let mut child = snapshot_responses();
         child[3] = json!([101]);

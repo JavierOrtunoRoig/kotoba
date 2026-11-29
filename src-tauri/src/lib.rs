@@ -185,7 +185,10 @@ async fn set_ankiconnect_decks(app: tauri::AppHandle, decks: Vec<String>) -> Res
 }
 
 fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankideck::SyncSummary, String> {
-        let state = app.state::<AppState>();
+        sync_anki_with(&app.state::<AppState>(), decks, ankideck::fetch_selection)
+}
+
+fn sync_anki_with(state: &AppState, decks: Option<Vec<String>>, fetch: impl FnOnce(&ankideck::Selection) -> anyhow::Result<ankideck::Snapshot>) -> Result<ankideck::SyncSummary, String> {
         let _operation = AnkiOperation::begin(&state.anki_busy)?;
         let original = {
             let conn = state.db.lock().map_err(to_err)?;
@@ -199,7 +202,7 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
             selection.known_decks = Some(original.known_decks());
             selection.decks = Some(decks);
         }
-        let snapshot = match ankideck::fetch_selection(&selection) {
+        let snapshot = match fetch(&selection) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let message = to_err(error);
