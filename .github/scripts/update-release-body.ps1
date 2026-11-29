@@ -34,3 +34,6 @@ $section
 
 Set-Content -Path "release-notes.md" -Value $body -Encoding utf8
 gh release edit "v$Version" --notes-file "release-notes.md"
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to update release v$Version (gh exit code $LASTEXITCODE)."
+}

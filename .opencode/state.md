@@ -1,5 +1,9 @@
 # Project status
 
+- **Release notes:** the release workflow authenticates GitHub CLI when adding the
+  version's changelog and fails if the release update fails. Existing releases
+  0.2.0 through 0.4.0 include their changelog entries.
+
 - **AnkiConnect audio synchronization (#50):** mapped audio is retrieved read-only
   and stored in the existing local, content-addressed media folder for offline practice.
   Missing or invalid media leaves previous audio intact and does not block new words;
