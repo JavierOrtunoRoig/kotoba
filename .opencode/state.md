@@ -1,18 +1,17 @@
 # Project status
 
-- **AnkiConnect selection and automatic synchronization (#47, in progress):** connected decks
+- **AnkiConnect selection and automatic synchronization (#47):** connected decks
   can be selected independently, with deselected sources retired and restored without losing
   progress. Startup and 15-minute refreshes run silently; Settings shows the last result. A
-  different or unidentified profile prevents applying a snapshot. Further scheduling and UI
-  verification is pending before this work is complete.
+  different or unidentified profile prevents applying a snapshot. Cached membership permits
+  selection changes while disconnected when a complete membership is available.
 
 - **Manual AnkiConnect synchronization (#46):** a complete read of the selected deck and its
   descendants can update known notes, add unambiguous new words and retire missing sources without
   deleting study history. Returning notes recover their progress; shared words remain eligible
   while another source is active. The manual result reports additions, updates, retirements and
   pending conflicts or mappings. Failed reads preserve the previous snapshot. Questions already
-  shown keep their original content. Conflict resolution, automatic sync and audio remain separate
-  work in #49, #47 and #50.
+  shown keep their original content. Conflict resolution and audio remain separate work in #49 and #50.
 
 - **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
   and its descendants, review note-type mappings and import text, tags and deck metadata for
@@ -21,7 +20,7 @@
   Requests are read-only and a complete snapshot is required before writing. A different or
   unidentified profile is rejected. AnkiConnect exposes a profile name rather than a stable
   collection identity, so the confirmation warns that replacement with the same name cannot be
-  detected. Automatic synchronization, audio and replacement remain future work.
+  detected. Audio and replacement remain future work.
   API reference: https://github.com/cjappl/anki-connect/blob/master/README.md#getactiveprofile
 
 - **Word maturity and lesson dominance (#21):** lesson statistics expose five maturity states.

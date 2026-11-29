@@ -89,6 +89,8 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => { setConnection(null); }, [ankiLastResult?.time]);
+
   async function chooseAnkiProfile() {
     setCheckingConnection(true);
     setAnkiMessage("");
@@ -106,6 +108,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     } catch (error) {
       setAnkiProfile(null);
       setAnkiDecks([]);
+      setConnection(t("Último intento: conexión no disponible o sincronización pausada."));
       setAnkiMessage(String(error));
     } finally {
       setCheckingConnection(false);
@@ -498,7 +501,9 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setPendingAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
         </div>
         <div className="field">
-          <div role="status">{connection}</div>
+          <div role="status">{connection ?? (boot.settings.ankiconnect_enabled && ankiLastResult
+            ? (ankiLastResult.error ? t("Último intento: conexión no disponible o sincronización pausada.") : t("Último intento: conectado."))
+            : t("Estado de conexión desconocido."))}</div>
           <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
         {settings.ankiconnect_enabled && !boot.settings.ankiconnect_enabled && <p className="muted small">{t("Guarda los ajustes para conectar.")}</p>}

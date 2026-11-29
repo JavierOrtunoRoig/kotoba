@@ -55,6 +55,12 @@ fn next_anki_delay(elapsed: std::time::Duration) -> std::time::Duration {
     ANKI_SYNC_INTERVAL.saturating_sub(elapsed)
 }
 
+fn anki_schedule_step(now: impl Fn() -> std::time::Duration, mut sync: impl FnMut(), mut sleep: impl FnMut(std::time::Duration)) {
+    let started = now();
+    sync();
+    sleep(next_anki_delay(now().saturating_sub(started)));
+}
+
 #[cfg(test)]
 mod anki_schedule_tests {
     use super::*;
@@ -63,6 +69,17 @@ mod anki_schedule_tests {
         assert_eq!(next_anki_delay(std::time::Duration::ZERO), std::time::Duration::from_secs(900));
         assert_eq!(next_anki_delay(std::time::Duration::from_secs(20)), std::time::Duration::from_secs(880));
         assert_eq!(next_anki_delay(std::time::Duration::from_secs(901)), std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn runs_immediately_and_at_fifteen_minute_intervals() {
+        use std::cell::{Cell, RefCell};
+        let clock = Cell::new(std::time::Duration::ZERO);
+        let calls = RefCell::new(Vec::new());
+        for _ in 0..3 {
+            anki_schedule_step(|| clock.get(), || calls.borrow_mut().push(clock.get()), |delay| clock.set(clock.get() + delay));
+        }
+        assert_eq!(*calls.borrow(), vec![std::time::Duration::ZERO, std::time::Duration::from_secs(900), std::time::Duration::from_secs(1800)]);
     }
 }
 
@@ -175,6 +192,7 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
             if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
             ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
         };
+        let changing_selection = decks.is_some();
         let mut selection = original.clone();
         if let Some(decks) = decks {
             if decks.iter().any(|deck| !original.known_decks().contains(deck)) { return Err("Import and map new decks before selecting them".into()); }
@@ -185,7 +203,12 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let message = to_err(error);
-                let conn = state.db.lock().map_err(to_err)?;
+                let mut conn = state.db.lock().map_err(to_err)?;
+                if changing_selection && message.starts_with("Cannot reach AnkiConnect") && db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled && serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? == serde_json::to_value(Some(&original)).map_err(to_err)? {
+                    let summary = ankideck::select_offline(&mut conn, &selection).map_err(to_err)?;
+                    save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "error": message}))?;
+                    return Ok(summary);
+                }
                 if db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled {
                     save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "error": message}))?;
                 }
@@ -818,11 +841,11 @@ pub fn run() {
             tray::setup(app.handle())?;
             scheduler::start(app.handle().clone());
             let anki_app = app.handle().clone();
-            std::thread::spawn(move || loop {
-                let started = std::time::Instant::now();
-                // Automatic failures are silent; practice remains available offline.
-                let _ = sync_anki(&anki_app, None);
-                std::thread::sleep(next_anki_delay(started.elapsed()));
+            std::thread::spawn(move || {
+                let origin = std::time::Instant::now();
+                loop {
+                    anki_schedule_step(|| origin.elapsed(), || { let _ = sync_anki(&anki_app, None); }, std::thread::sleep);
+                }
             });
 
             #[cfg(not(feature = "tauri-plugin-wdio-webdriver"))]

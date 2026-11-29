@@ -15,6 +15,7 @@ use std::{
 
 const URL: &str = "http://127.0.0.1:8765";
 const CONFIG_KEY: &str = "ankiconnect_import";
+const MEMBERSHIP_KEY: &str = "ankiconnect_membership";
 
 pub(crate) fn endpoint() -> String {
     #[cfg(feature = "tauri-plugin-wdio")]
@@ -61,13 +62,13 @@ struct Card {
     deck_name: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Field {
     value: String,
     order: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Note {
     #[serde(rename = "noteId")]
     id: i64,
@@ -81,6 +82,7 @@ pub(crate) struct Snapshot {
     notes: Vec<Note>,
     decks: BTreeMap<i64, String>,
     model_ids: BTreeMap<String, i64>,
+    membership: BTreeMap<String, BTreeSet<i64>>,
 }
 
 struct Client {
@@ -152,8 +154,16 @@ impl Client {
     }
 
     fn snapshot(&self, profile: &str, deck: &str) -> Result<Snapshot> {
+        self.snapshot_with_missing(profile, deck, false)
+    }
+
+    fn snapshot_with_missing(&self, profile: &str, deck: &str, allow_missing: bool) -> Result<Snapshot> {
         self.require_profile(profile)?;
         if !self.decks()?.iter().any(|name| name == deck) {
+            if allow_missing {
+                self.require_profile(profile)?;
+                return Ok(Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new() });
+            }
             bail!("Selected deck no longer exists");
         }
         // Anki's deck search includes descendants. Quoting protects spaces, quotes and backslashes.
@@ -212,6 +222,7 @@ impl Client {
             notes,
             decks,
             model_ids,
+            membership: BTreeMap::new(),
         })
     }
 }
@@ -301,6 +312,45 @@ pub fn load_selection(conn: &Connection) -> Result<Option<Selection>> {
         .transpose()
 }
 
+fn load_membership(conn: &Connection) -> Result<BTreeMap<String, BTreeSet<i64>>> {
+    let value: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = ?1", [MEMBERSHIP_KEY], |row| row.get(0)).optional()?;
+    value.map(|value| serde_json::from_str(&value).map_err(Into::into)).transpose().map(|value| value.unwrap_or_default())
+}
+
+fn save_membership(conn: &Connection, updates: &BTreeMap<String, BTreeSet<i64>>) -> Result<()> {
+    let mut membership = load_membership(conn)?;
+    let before: BTreeSet<i64> = updates.keys().flat_map(|deck| membership.get(deck).into_iter().flatten().copied()).collect();
+    let after: BTreeSet<i64> = updates.values().flatten().copied().collect();
+    let removed: BTreeSet<i64> = before.difference(&after).copied().collect();
+    membership.retain(|deck, notes| updates.contains_key(deck) || notes.is_disjoint(&removed));
+    membership.extend(updates.clone());
+    conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![MEMBERSHIP_KEY, serde_json::to_string(&membership)?])?;
+    Ok(())
+}
+
+pub fn select_offline(conn: &mut Connection, selection: &Selection) -> Result<SyncSummary> {
+    let membership = load_membership(conn)?;
+    if selection.known_decks().iter().any(|deck| !membership.contains_key(deck)) {
+        bail!("Connect to Anki once to update deck membership before changing selections offline");
+    }
+    let selected = selection.selected_decks();
+    let active: BTreeSet<i64> = selected.iter().flat_map(|deck| membership.get(deck).into_iter().flatten().copied()).collect();
+    let known: BTreeSet<i64> = membership.values().flatten().copied().collect();
+    let tx = conn.transaction()?;
+    let mut summary = SyncSummary::default();
+    for id in known {
+        let uid = format!("ankiconnect:{}:{}", selection.profile, id);
+        if active.contains(&id) {
+            tx.execute("DELETE FROM retired_sources WHERE source_uid = ?1", [&uid])?;
+        } else {
+            summary.retired += tx.execute("INSERT OR IGNORE INTO retired_sources (source_uid) VALUES (?1)", [&uid])? as i64;
+        }
+    }
+    tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
+    tx.commit()?;
+    Ok(summary)
+}
+
 pub fn decks(profile: &str) -> Result<Vec<String>> {
     let client = Client::new(&endpoint())?;
     client.require_profile(profile)?;
@@ -320,15 +370,26 @@ pub fn fetch_selection(selection: &Selection) -> Result<Snapshot> {
 fn fetch_selection_at(selection: &Selection, url: &str) -> Result<Snapshot> {
     let client = Client::new(url)?;
     client.require_profile(&selection.profile)?;
-    let mut combined = Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new() };
-    let mut seen = BTreeSet::new();
+    let mut combined = Snapshot { notes: Vec::new(), decks: BTreeMap::new(), model_ids: BTreeMap::new(), membership: BTreeMap::new() };
+    let mut seen: BTreeMap<i64, usize> = BTreeMap::new();
     for deck in selection.selected_decks() {
-        let snapshot = client.snapshot(&selection.profile, &deck)?;
+        let snapshot = client.snapshot_with_missing(&selection.profile, &deck, true)?;
+        combined.membership.insert(deck, snapshot.notes.iter().map(|note| note.id).collect());
         for note in snapshot.notes {
-            if seen.insert(note.id) { combined.notes.push(note); }
+            if let Some(index) = seen.get(&note.id) {
+                if combined.notes[*index] != note { bail!("Anki note changed while reading selected decks; try again"); }
+            } else {
+                seen.insert(note.id, combined.notes.len());
+                combined.notes.push(note);
+            }
         }
         combined.decks.extend(snapshot.decks);
-        combined.model_ids.extend(snapshot.model_ids);
+        for (name, id) in snapshot.model_ids {
+            if combined.model_ids.get(&name).is_some_and(|previous| *previous != id) {
+                bail!("Anki note types changed while reading selected decks; try again");
+            }
+            combined.model_ids.insert(name, id);
+        }
     }
     client.require_profile(&selection.profile)?;
     Ok(combined)
@@ -350,6 +411,7 @@ pub fn synchronize(
     let mut summary = SyncSummary::default();
     let tx = conn.transaction()?;
     tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
+    save_membership(&tx, &snapshot.membership)?;
     let prefix = format!("ankiconnect:{}:", selection.profile);
     let seen: BTreeSet<String> = snapshot
         .notes
@@ -592,6 +654,7 @@ pub fn import(
     }
     let tx = conn.transaction()?;
     // Compare normalized forms as well as the exact dedup key. A legacy import may
+    save_membership(&tx, &BTreeMap::from([(deck.to_string(), snapshot.notes.iter().map(|note| note.id).collect())]))?;
     // lack Anki note IDs, so even a possible match must wait for replacement.
     let mut known_forms = {
         let mut stmt = tx.prepare("SELECT reading, kanji FROM items")?;
@@ -806,6 +869,37 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_decks_are_combined_and_partial_reads_fail() {
+        let mut child = snapshot_responses();
+        child[3] = json!([101]);
+        child[4] = json!([{ "cardId":101, "note":201, "deckName":"Japanese::Lesson 1" }]);
+        child[5] = json!([{ "noteId":201, "modelName":"Basic", "tags":["animal"], "fields": {"Front":{"value":"ねこ","order":0}, "Back":{"value":"cat","order":1}} }]);
+        let selection = Selection { profile: "Japanese".into(), deck: "Japanese".into(), decks: Some(vec!["Japanese".into(), "Japanese::Lesson 1".into()]), known_decks: None, types: vec![] };
+        let (url, server) = fake_anki([vec![json!(6), json!("Japanese")], snapshot_responses(), child, vec![json!(6), json!("Japanese")]].concat());
+        let snapshot = fetch_selection_at(&selection, &url).unwrap();
+        assert_eq!(snapshot.notes.len(), 2);
+        assert_eq!(snapshot.decks.len(), 2);
+        server.join().unwrap();
+
+        let (url, server) = fake_anki([vec![json!(6), json!("Japanese")], snapshot_responses(), vec![json!(6), json!("Other")]].concat());
+        assert!(fetch_selection_at(&selection, &url).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn missing_deck_does_not_block_other_selected_decks() {
+        let selection = Selection { profile: "Japanese".into(), deck: "Japanese".into(), decks: Some(vec!["Japanese".into(), "Deleted".into()]), known_decks: None, types: vec![] };
+        let (url, server) = fake_anki([
+            vec![json!(6), json!("Japanese")], snapshot_responses(),
+            vec![json!(6), json!("Japanese"), json!(["Japanese"]), json!(6), json!("Japanese")],
+            vec![json!(6), json!("Japanese")],
+        ].concat());
+        let snapshot = fetch_selection_at(&selection, &url).unwrap();
+        assert_eq!(snapshot.notes.len(), 2);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn deselection_and_reselection_preserve_progress() {
         let mut conn = database();
         let (url, server) = fake_anki([
@@ -831,6 +925,54 @@ mod tests {
         let interval: i64 = conn.query_row("SELECT interval_minutes FROM srs_state WHERE item_id = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(interval, 1440);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn offline_selection_retains_shared_notes_and_restores_progress() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 1440, 1440)", []).unwrap();
+        save_membership(&conn, &BTreeMap::from([("Child".into(), BTreeSet::from([201]))])).unwrap();
+        let mut selection = load_selection(&conn).unwrap().unwrap();
+        selection.known_decks = Some(vec!["Japanese".into(), "Child".into()]);
+        selection.decks = Some(vec!["Child".into()]);
+        select_offline(&mut conn, &selection).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        selection.decks = Some(vec!["Japanese".into()]);
+        select_offline(&mut conn, &selection).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        let interval: i64 = conn.query_row("SELECT interval_minutes FROM srs_state WHERE item_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(interval, 1440);
+    }
+
+    #[test]
+    fn offline_selection_without_complete_membership_leaves_library_unchanged() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        let mut selection = load_selection(&conn).unwrap().unwrap();
+        selection.known_decks = Some(vec!["Japanese".into(), "Unknown".into()]);
+        selection.decks = Some(vec![]);
+        assert!(select_offline(&mut conn, &selection).is_err());
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        assert_eq!(load_selection(&conn).unwrap().unwrap().selected_decks(), vec!["Japanese"]);
+    }
+
+    #[test]
+    fn changed_shared_membership_requires_refresh_before_offline_reselection() {
+        let conn = database();
+        save_membership(&conn, &BTreeMap::from([("A".into(), BTreeSet::from([201])), ("B".into(), BTreeSet::from([201]))])).unwrap();
+        save_membership(&conn, &BTreeMap::from([("A".into(), BTreeSet::new())])).unwrap();
+        let membership = load_membership(&conn).unwrap();
+        assert_eq!(membership.get("A"), Some(&BTreeSet::new()));
+        assert!(!membership.contains_key("B"));
     }
 
     #[test]
