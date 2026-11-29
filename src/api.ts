@@ -257,6 +257,7 @@ export const api = {
     invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
   importAnkiDeck: (profile: string, deck: string, inspection: ImportInspection, mapping: ImportMapping) =>
     invoke<ImportSummary>("import_ankiconnect", { profile, deck, inspection, mapping }),
+  synchronizeAnki: () => invoke<{ added: number; updated: number; retired: number; pending: number }>("synchronize_ankiconnect"),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) =>

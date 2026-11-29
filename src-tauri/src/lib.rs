@@ -27,6 +27,22 @@ pub struct AppState {
     pub media_dir: PathBuf,
     pub popup_visible: AtomicBool,
     pub widget_visible: AtomicBool,
+    pub challenges: Mutex<std::collections::HashMap<String, models::Challenge>>,
+    pub anki_busy: AtomicBool,
+}
+
+struct AnkiOperation<'a>(&'a AtomicBool);
+
+impl<'a> AnkiOperation<'a> {
+    fn begin(flag: &'a AtomicBool) -> Result<Self, String> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "Another AnkiConnect operation is in progress".to_string())?;
+        Ok(Self(flag))
+    }
+}
+
+impl Drop for AnkiOperation<'_> {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
 }
 
 fn to_err(error: impl std::fmt::Display) -> String {
@@ -112,6 +128,7 @@ async fn inspect_ankiconnect(app: tauri::AppHandle, profile: String, deck: Strin
 async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping) -> Result<ImportSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        let _operation = AnkiOperation::begin(&state.anki_busy)?;
         {
             let conn = state.db.lock().map_err(to_err)?;
             if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
@@ -120,6 +137,25 @@ async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
         ankideck::import(&mut conn, &profile, &deck, &snapshot, &inspection, &mapping).map_err(to_err)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn synchronize_ankiconnect(app: tauri::AppHandle) -> Result<ankideck::SyncSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = AnkiOperation::begin(&state.anki_busy)?;
+        let selection = {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
+            ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
+        };
+        let snapshot = ankideck::fetch(&selection.profile, &selection.deck).map_err(to_err)?;
+        let mut conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? {
+            return Err("AnkiConnect settings changed during synchronization; try again".into());
+        }
+        ankideck::synchronize(&mut conn, &selection, &snapshot).map_err(to_err)
     }).await.map_err(to_err)?
 }
 
@@ -230,6 +266,7 @@ fn inspect_import(path: String) -> Result<models::ImportInspection, String> {
 #[tauri::command]
 fn next_challenge(
     state: State<AppState>,
+    window: tauri::WebviewWindow,
     exclude_id: Option<i64>,
 ) -> Result<Option<Challenge>, String> {
     let conn = state.db.lock().map_err(to_err)?;
@@ -243,6 +280,7 @@ fn next_challenge(
     )
     .map_err(to_err)?
     else {
+        state.challenges.lock().map_err(to_err)?.remove(window.label());
         return Ok(None);
     };
 
@@ -258,26 +296,36 @@ fn next_challenge(
     let new_count = db::new_count(&conn, settings.include_patterns).map_err(to_err)?;
     let next_due_seconds =
         db::next_due_in_seconds(&conn, settings.include_patterns).map_err(to_err)?;
-    Ok(Some(Challenge {
+    let challenge = Challenge {
         item,
         direction: direction.to_string(),
         due_count,
         new_count,
         next_due_seconds,
-    }))
+    };
+    state.challenges.lock().map_err(to_err)?.insert(window.label().to_string(), challenge.clone());
+    Ok(Some(challenge))
+}
+
+fn take_challenge(challenges: &mut std::collections::HashMap<String, Challenge>, window: &str, item_id: i64, direction: &str) -> Option<models::Item> {
+    challenges.remove(window).filter(|challenge| challenge.item.id == item_id && challenge.direction == direction).map(|challenge| challenge.item)
 }
 
 #[tauri::command]
 fn submit_answer(
     app: tauri::AppHandle,
     state: State<AppState>,
+    window: tauri::WebviewWindow,
     item_id: i64,
     direction: String,
     answer: String,
     latency_ms: i64,
 ) -> Result<AnswerResult, String> {
     let mut conn = state.db.lock().map_err(to_err)?;
-    let item = db::item_by_id(&conn, item_id).map_err(to_err)?;
+    let item = {
+        let mut challenges = state.challenges.lock().map_err(to_err)?;
+        take_challenge(&mut challenges, window.label(), item_id, &direction).ok_or("Challenge has expired")?
+    };
     let settings = db::load_settings(&conn).map_err(to_err)?;
     let week_before = db::reviews_this_week(&conn).map_err(to_err)?;
 
@@ -405,6 +453,7 @@ fn reset_progress(state: State<AppState>) -> Result<Stats, String> {
 fn clear_library(state: State<AppState>) -> Result<(), String> {
     let mut conn = state.db.lock().map_err(to_err)?;
     db::clear_library(&mut conn).map_err(to_err)?;
+    state.challenges.lock().map_err(to_err)?.clear();
     let _ = db::cleanup_media(&conn, &state.media_dir);
     Ok(())
 }
@@ -474,6 +523,7 @@ fn restore_backup(
 
     let backup_media = source.join("media");
     let mut conn = state.db.lock().map_err(to_err)?;
+    state.challenges.lock().map_err(to_err)?.clear();
 
     // Close the live database before replacing the file.
     let placeholder = rusqlite::Connection::open_in_memory().map_err(to_err)?;
@@ -697,6 +747,8 @@ pub fn run() {
                 media_dir,
                 popup_visible: AtomicBool::new(false),
                 widget_visible: AtomicBool::new(false),
+                challenges: Mutex::new(std::collections::HashMap::new()),
+                anki_busy: AtomicBool::new(false),
             });
 
             {
@@ -744,6 +796,7 @@ pub fn run() {
             ankiconnect_decks,
             inspect_ankiconnect,
             import_ankiconnect,
+            synchronize_ankiconnect,
             update_settings,
             get_stats,
             import_deck,
@@ -769,6 +822,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn answer_uses_the_word_shown_before_a_content_change() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate(&mut conn).unwrap();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('a', 'neko', 'cat', 'cat', 'neko|cat', 0)", []).unwrap();
+        let item = crate::db::item_by_id(&conn, 1).unwrap();
+        let challenge = crate::models::Challenge { item, direction: "jp_to_es".into(), due_count: 0, new_count: 0, next_due_seconds: None };
+        let mut displayed = std::collections::HashMap::from([("main".to_string(), challenge)]);
+        conn.execute("UPDATE items SET meaning = 'dog' WHERE id = 1", []).unwrap();
+        let shown = super::take_challenge(&mut displayed, "main", 1, "jp_to_es").unwrap();
+        assert!(crate::text::check_jp_to_es("cat", &shown));
+        assert!(!crate::text::check_jp_to_es("dog", &shown));
+        assert!(super::take_challenge(&mut displayed, "main", 1, "jp_to_es").is_none());
+    }
     use super::*;
     use std::fs;
 

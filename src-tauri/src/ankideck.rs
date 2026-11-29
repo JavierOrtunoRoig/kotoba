@@ -300,6 +300,158 @@ pub fn fetch(profile: &str, deck: &str) -> Result<Snapshot> {
     Client::new(&endpoint())?.snapshot(profile, deck)
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct SyncSummary {
+    pub added: i64,
+    pub updated: i64,
+    pub retired: i64,
+    pub pending: i64,
+}
+
+pub fn synchronize(
+    conn: &mut Connection,
+    selection: &Selection,
+    snapshot: &Snapshot,
+) -> Result<SyncSummary> {
+    let mut summary = SyncSummary::default();
+    let tx = conn.transaction()?;
+    let prefix = format!("ankiconnect:{}:", selection.profile);
+    let seen: BTreeSet<String> = snapshot
+        .notes
+        .iter()
+        .map(|n| format!("{prefix}{}", n.id))
+        .collect();
+    let previous: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT source_uid FROM item_sources WHERE substr(source_uid, 1, ?1) = ?2",
+        )?;
+        let rows = stmt.query_map(params![prefix.len() as i64, prefix], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for uid in previous {
+        if !seen.contains(&uid) {
+            summary.retired += tx.execute(
+                "INSERT OR IGNORE INTO retired_sources (source_uid) VALUES (?1)",
+                [&uid],
+            )? as i64;
+        }
+    }
+    for note in &snapshot.notes {
+        let uid = format!("{prefix}{}", note.id);
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT item_id FROM item_sources WHERE source_uid = ?1",
+                [&uid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            tx.execute("DELETE FROM retired_sources WHERE source_uid = ?1", [&uid])?;
+        }
+        let mid = snapshot.model_ids[&note.model];
+        let (fields, values) = ordered_fields(note)?;
+        let Some(kind) = selection
+            .types
+            .iter()
+            .find(|t| t.mid == mid && t.name == note.model && t.fields == fields)
+        else {
+            summary.pending += 1;
+            continue;
+        };
+        let map = &kind.mapping;
+        let get = |index: Option<usize>| {
+            index
+                .and_then(|i| values.get(i))
+                .map(String::as_str)
+                .unwrap_or("")
+        };
+        let clean = |value: &str| text::clean_display(&import::reveal_cloze(value));
+        let kanji = clean(get(map.kanji));
+        let mut reading = clean(get(map.reading));
+        if reading.is_empty() {
+            reading = kanji.clone();
+        }
+        let meaning = clean(get(map.meaning));
+        if reading.is_empty() || meaning.is_empty() {
+            summary.pending += 1;
+            continue;
+        }
+        let actual_deck = snapshot.decks.get(&note.id).context("Missing card deck")?;
+        let (mut lesson, mut category) = import::parse_deck(&actual_deck.replace("::", "\u{1f}"));
+        let mapped_lesson = clean(get(map.lesson));
+        if !mapped_lesson.is_empty() {
+            lesson = mapped_lesson;
+        }
+        let mapped_category = clean(get(map.category));
+        if !mapped_category.is_empty() {
+            category = mapped_category;
+        }
+        let mapped_tags = clean(get(map.tags));
+        let mut tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
+        for tag in mapped_tags.split_whitespace() {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        let tags = tags.join(" ");
+        let gloss = clean(get(map.gloss));
+        let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
+        let meaning_plain = text::normalize_key(&meaning);
+        let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
+        if let Some(id) = existing {
+            let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![id, uid], |r| r.get(0))?;
+            let collision: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)",
+                params![dedup_key, id],
+                |r| r.get(0),
+            )?;
+            if shared || collision {
+                let unchanged: bool = tx.query_row("SELECT kanji IS ?1 AND reading = ?2 AND meaning = ?3 AND kanji_gloss IS ?4 AND lesson = ?5 AND category = ?6 AND tags = ?7 FROM items WHERE id = ?8", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, id], |r| r.get(0))?;
+                if !unchanged {
+                    summary.pending += 1;
+                }
+                continue;
+            }
+            summary.updated += tx.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12 AND (kanji IS NOT ?1 OR reading <> ?2 OR meaning <> ?3 OR kanji_gloss IS NOT ?5 OR lesson <> ?6 OR category <> ?7 OR tags <> ?8)", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, is_pattern, irregular, dedup_key, id])? as i64;
+            tx.execute("UPDATE item_sources SET lesson = ?1, category = ?2 WHERE item_id = ?3 AND source_uid = ?4", params![lesson, category, id, uid])?;
+        } else {
+            let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND (kanji IS NOT ?2 OR kanji_gloss IS NOT ?3 OR lesson <> ?4 OR category <> ?5 OR tags <> ?6))", params![dedup_key, (!kanji.is_empty()).then_some(kanji.as_str()), (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags], |r| r.get(0))?;
+            if conflict {
+                summary.pending += 1;
+                continue;
+            }
+            let item = db::NewItem {
+                source_uid: &uid,
+                kanji: (!kanji.is_empty()).then_some(kanji.as_str()),
+                reading: &reading,
+                meaning: &meaning,
+                meaning_plain: &meaning_plain,
+                kanji_gloss: (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()),
+                audio_file: None,
+                lesson: &lesson,
+                category: &category,
+                tags: &tags,
+                is_pattern,
+                irregular,
+                dedup_key: &dedup_key,
+            };
+            match db::insert_item(&tx, &item)? {
+                db::InsertOutcome::Inserted | db::InsertOutcome::Merged => summary.added += 1,
+                db::InsertOutcome::Skipped => summary.pending += 1,
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(summary)
+}
+
+#[cfg(test)]
+fn sync_at(conn: &mut Connection, url: &str) -> Result<SyncSummary> {
+    let selection = load_selection(conn)?.context("No connected deck")?;
+    let snapshot = Client::new(url)?.snapshot(&selection.profile, &selection.deck)?;
+    synchronize(conn, &selection, &snapshot)
+}
+
 #[cfg(test)]
 fn inspect_at(conn: &Connection, url: &str, profile: &str, deck: &str) -> Result<ImportInspection> {
     let snapshot = Client::new(url)?.snapshot(profile, deck)?;
@@ -614,6 +766,235 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         db::migrate(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn sync_retires_and_restores_words_without_losing_progress() {
+        let mut conn = database();
+        let mut empty = snapshot_responses();
+        empty[3] = json!([]);
+        empty.remove(5);
+        empty.remove(4);
+        let (url, server) = fake_anki(
+            [
+                snapshot_responses(),
+                snapshot_responses(),
+                empty,
+                snapshot_responses(),
+            ]
+            .concat(),
+        );
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping {
+            note_types: vec![crate::models::NoteTypeMapping {
+                mid: 123,
+                mapping: FieldMapping {
+                    reading: Some(0),
+                    meaning: Some(1),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        import_at(
+            &mut conn,
+            &url,
+            "Japanese",
+            "Japanese",
+            &inspection,
+            &mapping,
+        )
+        .unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 1440, 1440)", []).unwrap();
+        sync_at(&mut conn, &url).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 0);
+        assert!(db::next_item(&conn, 0, false, 10, 0).unwrap().is_none());
+        sync_at(&mut conn, &url).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 2);
+        let interval: i64 = conn
+            .query_row(
+                "SELECT interval_minutes FROM srs_state WHERE item_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(interval, 1440);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sync_applies_edits_and_new_subdecks_and_ignores_incomplete_reads() {
+        let mut conn = database();
+        let mut changed = snapshot_responses();
+        changed[2] = json!(["Japanese", "Japanese::Lesson 1", "Japanese::Lesson 2"]);
+        changed[3] = json!([101, 102, 103]);
+        changed[4]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"cardId":103,"note":203,"deckName":"Japanese::Lesson 2"}));
+        changed[5][0]["fields"]["Back"]["value"] = json!("feline");
+        changed[5].as_array_mut().unwrap().push(json!({"noteId":203,"modelName":"Basic","tags":[],"fields":{"Front":{"value":"horse","order":0},"Back":{"value":"horse meaning","order":1}}}));
+        let mut broken = snapshot_responses();
+        broken.truncate(5);
+        broken[4] = json!([{ "cardId":101, "note":201, "deckName":"Japanese::Lesson 1" }]);
+        let (url, server) =
+            fake_anki([snapshot_responses(), snapshot_responses(), changed, broken].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping {
+            note_types: vec![crate::models::NoteTypeMapping {
+                mid: 123,
+                mapping: FieldMapping {
+                    reading: Some(0),
+                    meaning: Some(1),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        import_at(
+            &mut conn,
+            &url,
+            "Japanese",
+            "Japanese",
+            &inspection,
+            &mapping,
+        )
+        .unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 1440, 1440)", []).unwrap();
+        let result = sync_at(&mut conn, &url).unwrap();
+        assert_eq!((result.added, result.updated, result.retired), (1, 1, 0));
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "feline");
+        assert!(
+            db::all_items(&conn)
+                .unwrap()
+                .iter()
+                .any(|item| item.reading == "horse" && item.lesson == "Lesson 2")
+        );
+        assert!(sync_at(&mut conn, &url).is_err());
+        assert_eq!(db::count_items(&conn).unwrap(), 3);
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "feline");
+        let interval: i64 = conn
+            .query_row(
+                "SELECT interval_minutes FROM srs_state WHERE item_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(interval, 1440);
+        let requests = server.join().unwrap();
+        assert!(requests.iter().all(|r| {
+            [
+                "version",
+                "getActiveProfile",
+                "deckNames",
+                "findCards",
+                "cardsInfo",
+                "notesInfo",
+                "modelNamesAndIds",
+            ]
+            .contains(&r["action"].as_str().unwrap())
+        }));
+    }
+
+    #[test]
+    fn retired_note_remains_eligible_with_another_source() {
+        let mut conn = database();
+        let mut empty = snapshot_responses();
+        empty[3] = json!([]);
+        empty.remove(5);
+        empty.remove(4);
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses(), empty].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping {
+            note_types: vec![crate::models::NoteTypeMapping {
+                mid: 123,
+                mapping: FieldMapping {
+                    reading: Some(0),
+                    meaning: Some(1),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        import_at(
+            &mut conn,
+            &url,
+            "Japanese",
+            "Japanese",
+            &inspection,
+            &mapping,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:other')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, interval_minutes, max_interval_minutes) VALUES (1, 30240, 30240)", []).unwrap();
+        sync_at(&mut conn, &url).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        let stats = db::stats(&conn, false, 10, 80, 10).unwrap();
+        assert_eq!(stats.mature, 1);
+        assert_eq!(stats.lessons.iter().map(|l| l.total).sum::<i64>(), 1);
+        assert_eq!(
+            db::next_item(&conn, 0, false, 10, 0).unwrap().unwrap().id,
+            1
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn sync_links_matching_sources_and_adds_distinct_meanings() {
+        let mut conn = database();
+        let mut later = snapshot_responses();
+        later[3] = json!([101, 102, 103, 104]);
+        later[4].as_array_mut().unwrap().extend([
+            json!({"cardId":103,"note":203,"deckName":"Japanese::Lesson 1"}),
+            json!({"cardId":104,"note":204,"deckName":"Japanese::Lesson 1"}),
+        ]);
+        let mut matching = later[5][0].clone();
+        matching["noteId"] = json!(203);
+        let mut different = matching.clone();
+        different["noteId"] = json!(204);
+        different["fields"]["Back"]["value"] = json!("another meaning");
+        later[5]
+            .as_array_mut()
+            .unwrap()
+            .extend([matching, different]);
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses(), later].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping {
+            note_types: vec![crate::models::NoteTypeMapping {
+                mid: 123,
+                mapping: FieldMapping {
+                    reading: Some(0),
+                    meaning: Some(1),
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        import_at(
+            &mut conn,
+            &url,
+            "Japanese",
+            "Japanese",
+            &inspection,
+            &mapping,
+        )
+        .unwrap();
+        let result = sync_at(&mut conn, &url).unwrap();
+        assert_eq!((result.added, result.pending), (2, 0));
+        assert_eq!(db::count_items(&conn).unwrap(), 3);
+        let linked: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM item_sources WHERE item_id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 2);
+        server.join().unwrap();
     }
 
     #[test]
