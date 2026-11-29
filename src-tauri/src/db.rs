@@ -289,6 +289,11 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             source_uid TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS study_resets (
+            item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            after_review_id INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS review_log (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -855,10 +860,11 @@ pub fn new_today_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row(
         r#"
         SELECT COUNT(*) FROM (
-            SELECT item_id, MIN(answered_at) AS first_seen
-            FROM review_log
-            WHERE answered_at IS NOT NULL
-            GROUP BY item_id
+            SELECT r.item_id, MIN(r.answered_at) AS first_seen
+            FROM review_log r
+            LEFT JOIN study_resets reset ON reset.item_id = r.item_id
+            WHERE r.answered_at IS NOT NULL AND r.id > COALESCE(reset.after_review_id, 0)
+            GROUP BY r.item_id
         )
         WHERE first_seen >= ?1
         "#,
@@ -1388,7 +1394,7 @@ pub enum InsertOutcome {
     Skipped,
 }
 
-pub fn insert_item(tx: &rusqlite::Transaction<'_>, item: &NewItem<'_>) -> Result<InsertOutcome> {
+pub fn insert_item(tx: &rusqlite::Connection, item: &NewItem<'_>) -> Result<InsertOutcome> {
     let existing: Option<i64> = tx
         .query_row(
             "SELECT id FROM items WHERE source_uid = ?1",

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -16,6 +17,216 @@ use std::{
 const URL: &str = "http://127.0.0.1:8765";
 const CONFIG_KEY: &str = "ankiconnect_import";
 const MEMBERSHIP_KEY: &str = "ankiconnect_membership";
+
+/// Existing imported content that might correspond to a connected note.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReplacementCandidate {
+    pub item_id: i64,
+    pub reading: String,
+    pub meaning: String,
+    pub kanji: Option<String>,
+    pub kanji_gloss: Option<String>,
+    pub audio_file: Option<String>,
+    pub lesson: String,
+    pub category: String,
+    pub tags: String,
+    pub sources: Vec<String>,
+    pub active_sources: Vec<String>,
+    pub reps: i64,
+    pub lapses: i64,
+    pub interval_minutes: i64,
+    pub ease: f64,
+    pub due_at: i64,
+    pub reviews: i64,
+}
+
+#[derive(Default)]
+struct CandidateIndex {
+    items: BTreeMap<i64, ReplacementCandidate>,
+    keys: BTreeMap<String, BTreeSet<i64>>,
+    readings: BTreeMap<String, BTreeSet<i64>>,
+    sources: BTreeMap<String, BTreeSet<i64>>,
+}
+
+impl CandidateIndex {
+fn load(conn: &Connection) -> Result<Self> {
+    let mut index = Self::default();
+    let mut stmt = conn.prepare("SELECT i.id, i.reading, i.meaning, COALESCE(s.reps, 0), COALESCE(s.lapses, 0), COALESCE(s.interval_minutes, 10), COALESCE(s.ease, 2.5), COALESCE(s.due_at, 0), COALESCE(r.reviews, 0), i.kanji, i.kanji_gloss, i.audio_file, i.lesson, i.category, i.tags, i.dedup_key FROM items i LEFT JOIN srs_state s ON s.item_id = i.id LEFT JOIN (SELECT item_id, COUNT(*) AS reviews FROM review_log GROUP BY item_id) r ON r.item_id = i.id ORDER BY i.id")?;
+    let rows = stmt.query_map([], |r| Ok((ReplacementCandidate {
+        item_id: r.get(0)?, reading: r.get(1)?, meaning: r.get(2)?, sources: Vec::new(), active_sources: Vec::new(),
+        reps: r.get(3)?, lapses: r.get(4)?, interval_minutes: r.get(5)?, ease: r.get(6)?, due_at: r.get(7)?, reviews: r.get(8)?,
+        kanji: r.get(9)?, kanji_gloss: r.get(10)?, audio_file: r.get(11)?, lesson: r.get(12)?, category: r.get(13)?, tags: r.get(14)?,
+    }, r.get::<_, String>(15)?)))?;
+    for row in rows {
+        let (candidate, key) = row?;
+        index.keys.entry(key).or_default().insert(candidate.item_id);
+        index.readings.entry(candidate.reading.clone()).or_default().insert(candidate.item_id);
+        index.items.insert(candidate.item_id, candidate);
+    }
+    let mut stmt = conn.prepare("SELECT item_id, source_uid FROM item_sources WHERE source_uid NOT IN (SELECT source_uid FROM retired_sources) ORDER BY item_id, source_uid")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, source) = row?;
+        if let Some(item) = index.items.get_mut(&id) {
+            item.active_sources.push(source.clone());
+            if !source.starts_with("ankiconnect:") { item.sources.push(source.clone()); }
+            index.sources.entry(source).or_default().insert(id);
+        }
+    }
+    Ok(index)
+}
+
+fn find(&self, key: &str, reading: &str, uid: &str, fallback: &str) -> Vec<ReplacementCandidate> {
+    let mut ids = BTreeSet::new();
+    for matches in [self.keys.get(key), self.readings.get(reading), self.sources.get(uid), self.sources.get(fallback)].into_iter().flatten() { ids.extend(matches); }
+    ids.into_iter().filter_map(|id| self.items.get(id)).filter(|item| !item.sources.is_empty()).cloned().collect()
+}
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct ReplacementMatch {
+    pub note_id: i64,
+    pub missing: bool,
+    pub uncertain: bool,
+    pub reading: String,
+    pub meaning: String,
+    pub note_snapshot: String,
+    pub connected_fields: Vec<(String, String)>,
+    pub candidates: Vec<ReplacementCandidate>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplacementChoice {
+    pub note_id: i64,
+    pub item_id: i64,
+    pub source_uid: String,
+}
+
+/// Apply only the preview the user saw, or roll back the complete import.
+pub fn replace_imported(
+    conn: &mut Connection, profile: &str, deck: &str, snapshot: &Snapshot,
+    inspection: &ImportInspection, mapping: &ImportMapping,
+    expected: &[ReplacementMatch], choices: &[ReplacementChoice],
+) -> Result<ImportSummary> {
+    conn.execute_batch("SAVEPOINT replace_imported")?;
+    let result = (|| -> Result<ImportSummary> {
+        let current = preview_replacement(conn, profile, deck, snapshot, mapping)?;
+        if current != expected { bail!("The replacement preview changed; review it again"); }
+        if choices.len() != current.len() { bail!("Choose an imported source for every matching note"); }
+        let mut used_notes = BTreeSet::new();
+        let mut used_sources = BTreeSet::new();
+        let mut used_items = BTreeSet::new();
+        for choice in choices {
+            if !used_notes.insert(choice.note_id) {
+                bail!("A replacement was selected more than once");
+            }
+            let candidate = current.iter().find(|item| item.note_id == choice.note_id)
+                .and_then(|item| item.candidates.iter().find(|candidate| candidate.item_id == choice.item_id && (candidate.sources.contains(&choice.source_uid) || choice.source_uid.is_empty())))
+                .context("Invalid replacement selection")?;
+            if choice.source_uid.is_empty() { continue; }
+            if !used_items.insert(choice.item_id) || !used_sources.insert((choice.item_id, choice.source_uid.clone())) {
+                bail!("A replacement was selected more than once");
+            }
+            let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
+            let source_count: i64 = conn.query_row("SELECT COUNT(DISTINCT item_id) FROM item_sources WHERE source_uid = ?1", [&choice.source_uid], |r| r.get(0))?;
+            if source_count != 1 { bail!("This imported source belongs to multiple words and cannot be replaced safely"); }
+            let existing: Option<i64> = conn.query_row("SELECT item_id FROM item_sources WHERE source_uid = ?1", [&uid], |r| r.get(0)).optional()?;
+            if existing.is_some_and(|id| id != candidate.item_id) { bail!("This Anki note is already connected to a different word; review the selection again"); }
+            conn.execute("INSERT OR IGNORE INTO retired_sources (source_uid) VALUES (?1)", [&choice.source_uid])?;
+            let shared: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM item_sources s WHERE s.item_id = ?1 AND NOT EXISTS (SELECT 1 FROM retired_sources r WHERE r.source_uid = s.source_uid))", [candidate.item_id], |r| r.get(0))?;
+            if !shared {
+                conn.execute("INSERT INTO study_resets (item_id, after_review_id) VALUES (?1, COALESCE((SELECT MAX(id) FROM review_log WHERE item_id = ?1), 0)) ON CONFLICT(item_id) DO UPDATE SET after_review_id = excluded.after_review_id", [candidate.item_id])?;
+                conn.execute("DELETE FROM srs_state WHERE item_id = ?1", [candidate.item_id])?;
+                if choice.note_id < 0 { continue; }
+                let note = snapshot.notes.iter().find(|note| note.id == choice.note_id).context("Missing note")?;
+                let mid = snapshot.model_ids.get(&note.model).context("Unknown note type")?;
+                let map = &mapping.note_types.iter().find(|kind| kind.mid == *mid).context("Missing mapping")?.mapping;
+                let (_, values) = ordered_fields(note)?;
+                let clean = |index: Option<usize>| -> String {
+                    index.and_then(|i| values.get(i)).map(|v| text::clean_display(&import::reveal_cloze(v))).unwrap_or_default()
+                };
+                let kanji = clean(map.kanji);
+                let reading = { let value = clean(map.reading); if value.is_empty() { kanji.clone() } else { value } };
+                let meaning = clean(map.meaning);
+                let meaning_plain = text::normalize_key(&meaning);
+                let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
+                let collision: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![dedup_key, candidate.item_id], |r| r.get(0))?;
+                if collision { bail!("The connected word conflicts with another word; review the replacement"); }
+                let (mut lesson, mut category) = import::parse_deck(&snapshot.decks.get(&note.id).context("Missing card deck")?.replace("::", "\u{1f}"));
+                let mapped_lesson = clean(map.lesson); if !mapped_lesson.is_empty() { lesson = mapped_lesson; }
+                let mapped_category = clean(map.category); if !mapped_category.is_empty() { category = mapped_category; }
+                let mut tags = note.tags.clone();
+                for tag in clean(map.tags).split_whitespace() { if !tags.iter().any(|existing| existing == tag) { tags.push(tag.into()); } }
+                let gloss = clean(map.gloss);
+                let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
+                conn.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags.join(" "), is_pattern, irregular, dedup_key, candidate.item_id])?;
+            }
+            if choice.note_id < 0 { continue; }
+            if existing.is_none() {
+                conn.execute("INSERT INTO item_sources (item_id, source_uid, lesson, category) SELECT item_id, ?1, lesson, category FROM item_sources WHERE item_id = ?2 AND source_uid = ?3", params![uid, candidate.item_id, choice.source_uid])?;
+            }
+        }
+        import(conn, profile, deck, snapshot, inspection, mapping)
+    })();
+    match result {
+        Ok(summary) => { conn.execute_batch("RELEASE replace_imported")?; Ok(summary) }
+        Err(error) => { conn.execute_batch("ROLLBACK TO replace_imported; RELEASE replace_imported")?; Err(error) }
+    }
+}
+
+/// Inspect a complete snapshot without changing the library or connection settings.
+pub fn preview_replacement(conn: &Connection, profile: &str, deck: &str, snapshot: &Snapshot, mapping: &ImportMapping) -> Result<Vec<ReplacementMatch>> {
+    let inspection = inspect(conn, profile, deck, snapshot)?;
+    let snapshot_digest = hex::encode(Sha1::digest(serde_json::to_vec(snapshot)?));
+    let index = CandidateIndex::load(conn)?;
+    let mut result = Vec::new();
+    for note in &snapshot.notes {
+        let mid = *snapshot.model_ids.get(&note.model).context("Unknown note type")?;
+        let matching: Vec<_> = mapping.note_types.iter().filter(|m| m.mid == mid).collect();
+        if matching.len() != 1 { bail!("A mapping is required for every note type"); }
+        let (field_names, fields) = ordered_fields(note)?;
+        let map = &matching[0].mapping;
+        let field = |index: Option<usize>| -> Result<String> {
+            let value = fields.get(index.context("Reading and meaning are required")?).context("Invalid field mapping")?;
+            Ok(text::clean_display(&import::reveal_cloze(value)))
+        };
+        let mut reading = field(map.reading)?;
+        if reading.is_empty() {
+            if let Some(index) = map.kanji { reading = field(Some(index))?; }
+        }
+        let meaning = field(map.meaning)?;
+        if reading.is_empty() || meaning.is_empty() { continue; }
+        let key = format!("{}|{}", text::normalize_key(&reading), text::normalize_key(&meaning));
+        let uid = match map.uid { Some(index) => fields.get(index).context("Invalid field mapping")?.trim(), None => "" };
+        // File imports without an explicit UID use the exported deck name and Anki note ID.
+        let deck_name = snapshot.decks.get(&note.id).context("Missing card deck")?.replace("::", "\u{1f}");
+        let fallback_uid = format!("{deck_name}::{}", note.id);
+        let candidates = index.find(&key, &reading, uid, &fallback_uid);
+        if !candidates.is_empty() { result.push(ReplacementMatch { note_id: note.id, missing: false, uncertain: false, reading, meaning, note_snapshot: snapshot_digest.clone(), connected_fields: field_names.into_iter().zip(fields).collect(), candidates }); }
+    }
+    // Only UIDs generated from an exported deck name can establish membership for
+    // notes no longer in Anki. Other legacy UIDs do not carry that information.
+    let matched: BTreeSet<i64> = result.iter().flat_map(|entry| entry.candidates.iter().map(|candidate| candidate.item_id)).collect();
+    let prefix = deck.replace("::", "\u{1f}");
+    let mut missing: BTreeMap<i64, (ReplacementCandidate, bool)> = BTreeMap::new();
+    for (source, ids) in &index.sources {
+        if source.starts_with("ankiconnect:") { continue; }
+        let identified = source.rsplit_once("::").is_some_and(|(source_deck, id)| {
+            let source_deck = source_deck.strip_suffix("::txt").unwrap_or(source_deck);
+            !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && (source_deck == prefix || source_deck.starts_with(&format!("{prefix}\u{1f}")))
+        });
+        for item_id in ids {
+            let Some(mut candidate) = index.items.get(item_id).cloned() else { continue };
+            if matched.contains(&candidate.item_id) || !candidate.sources.contains(source) { continue; }
+            candidate.sources.retain(|uid| uid == source);
+            missing.entry(candidate.item_id).and_modify(|(entry, uncertain)| { if !entry.sources.contains(source) { entry.sources.push(source.clone()); } *uncertain &= !identified; }).or_insert((candidate, !identified));
+        }
+    }
+    for (candidate, uncertain) in missing.into_values() {
+        result.push(ReplacementMatch { note_id: -candidate.item_id, missing: true, uncertain, reading: candidate.reading.clone(), meaning: candidate.meaning.clone(), note_snapshot: snapshot_digest.clone(), connected_fields: Vec::new(), candidates: vec![candidate] });
+    }
+    if inspection.note_types.iter().any(|kind| !mapping.note_types.iter().any(|m| m.mid == kind.mid)) { bail!("A mapping is required for every note type"); }
+    Ok(result)
+}
 
 pub(crate) fn endpoint() -> String {
     #[cfg(feature = "tauri-plugin-wdio")]
@@ -62,13 +273,13 @@ struct Card {
     deck_name: String,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Field {
     value: String,
     order: usize,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Note {
     #[serde(rename = "noteId")]
     id: i64,
@@ -78,6 +289,7 @@ struct Note {
     fields: BTreeMap<String, Field>,
 }
 
+#[derive(Serialize)]
 pub(crate) struct Snapshot {
     notes: Vec<Note>,
     decks: BTreeMap<i64, String>,
@@ -652,7 +864,7 @@ pub fn import(
     }) {
         summary.warnings.push("Audio is not imported yet.".into());
     }
-    let tx = conn.transaction()?;
+    let tx = conn.savepoint()?;
     // Compare normalized forms as well as the exact dedup key. A legacy import may
     save_membership(&tx, &BTreeMap::from([(deck.to_string(), snapshot.notes.iter().map(|note| note.id).collect())]))?;
     // lack Anki note IDs, so even a possible match must wait for replacement.
@@ -866,6 +1078,231 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         db::migrate(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn replacement_candidates_show_all_imported_sources_and_progress() {
+        let conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('legacy-a', 'neko', 'cat', 'cat', 'neko|cat', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'legacy-a'), (1, 'legacy-b'), (1, 'ankiconnect:Japanese:201')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps, lapses, interval_minutes, ease, due_at) VALUES (1, 7, 2, 1440, 2.3, 123)", []).unwrap();
+        let candidates = CandidateIndex::load(&conn).unwrap().find("neko|cat", "neko", "", "");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].sources, vec!["legacy-a", "legacy-b"]);
+        assert_eq!(candidates[0].reps, 7);
+        assert_eq!(candidates[0].lapses, 2);
+        assert_eq!(candidates[0].interval_minutes, 1440);
+    }
+
+    #[test]
+    fn replacement_preview_is_read_only_and_exposes_ambiguous_sources() {
+        let conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1'), (1, 'old-2')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 4)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].note_id, 201);
+        assert_eq!(preview[0].candidates[0].sources, vec!["old-1", "old-2"]);
+        assert_eq!(preview[0].candidates[0].reps, 4);
+        assert!(load_selection(&conn).unwrap().is_none());
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+    }
+
+    #[test]
+    fn confirmed_replacement_resets_only_unshared_progress() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 0), ('old-2', 'いぬ', 'dog', 'dog', 'いぬ|dog', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1'), (2, 'old-2'), (2, 'other')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 4), (2, 8)", []).unwrap();
+        conn.execute("INSERT INTO review_log (item_id, shown_at, result, direction) VALUES (1, 1, 1, 'jp_to_es')", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }, ReplacementChoice { note_id: 202, item_id: 2, source_uid: "old-2".into() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM review_log WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        conn.execute("UPDATE review_log SET answered_at = 1 WHERE item_id = 1", []).unwrap();
+        conn.execute("INSERT INTO review_log (item_id, shown_at, answered_at, result, direction) VALUES (1, ?1, ?1, 1, 'jp_to_es')", [chrono::Utc::now().timestamp()]).unwrap();
+        assert_eq!(db::new_today_count(&conn).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM item_sources WHERE source_uid LIKE 'ankiconnect:%'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn replacement_keeps_progress_when_the_note_is_already_connected() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1'), (1, 'ankiconnect:Japanese:201')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 9)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
+    }
+
+    #[test]
+    fn stale_replacement_preview_rolls_back_without_changing_progress() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 4)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        conn.execute("UPDATE srs_state SET reps = 5 WHERE item_id = 1", []).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }];
+        assert!(replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).is_err());
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM retired_sources", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(load_selection(&conn).unwrap().is_none());
+    }
+
+    #[test]
+    fn replacement_can_link_an_import_with_changed_meaning() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'old meaning', 'old meaning', 'ねこ|old meaning', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1')", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview[0].candidates[0].meaning, "old meaning");
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT meaning FROM items WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), "cat");
+    }
+
+    #[test]
+    fn replacement_identifies_exported_note_even_when_its_text_changed() {
+        let conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('JapaneseLesson 1::201', 'old reading', 'old meaning', 'old meaning', 'old reading|old meaning', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'JapaneseLesson 1::201')", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].candidates[0].reading, "old reading");
+    }
+
+    #[test]
+    fn preview_includes_missing_exported_words_and_allows_keeping_them() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('JapaneseLesson 1::999', 'old', 'removed', 'removed', 'old|removed', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'JapaneseLesson 1::999')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 5)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert!(preview[0].missing);
+        let choices = vec![ReplacementChoice { note_id: -1, item_id: 1, source_uid: String::new() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM retired_sources", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn unidentifiable_imported_source_requires_explicit_selection() {
+        let conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('custom-guid', 'old', 'removed', 'removed', 'old|removed', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'custom-guid')", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert!(preview[0].missing && preview[0].uncertain);
+        assert_eq!(preview[0].candidates[0].sources, vec!["custom-guid"]);
+    }
+
+    #[test]
+    fn retiring_missing_exported_words_preserves_shared_progress() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('JapaneseLesson 1::998', 'old-a', 'removed', 'removed', 'old-a|removed', 0), ('JapaneseLesson 1::999', 'old-b', 'removed', 'removed', 'old-b|removed', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'JapaneseLesson 1::998'), (2, 'JapaneseLesson 1::999'), (2, 'another deck')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 4), (2, 5)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 2);
+        let choices: Vec<_> = preview.iter().map(|entry| ReplacementChoice { note_id: entry.note_id, item_id: entry.candidates[0].item_id, source_uid: entry.candidates[0].sources[0].clone() }).collect();
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM retired_sources", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+
+    #[test]
+    fn invalid_second_selection_rolls_back_the_first_replacement() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 0), ('old-2', 'いぬ', 'dog', 'dog', 'いぬ|dog', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1'), (2, 'old-2')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 4), (2, 8)", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }, ReplacementChoice { note_id: 202, item_id: 2, source_uid: "invalid".into() }];
+        assert!(replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).is_err());
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM retired_sources", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM item_sources WHERE source_uid LIKE 'ankiconnect:%'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn replaces_a_real_anki_export_after_preview() {
+        let mut conn = database();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/apkg/basic.apkg");
+        let file_inspection = import::inspect_file(&path).unwrap();
+        let file_mapping = ImportMapping { note_types: file_inspection.note_types.into_iter().map(|kind| crate::models::NoteTypeMapping { mid: kind.mid, mapping: kind.suggested }).collect(), ..Default::default() };
+        let media = tempfile::tempdir().unwrap();
+        import::import_file(&path, &mut conn, media.path(), &mut |_, _, _| {}, Some(&file_mapping)).unwrap();
+        let item_id: i64 = conn.query_row("SELECT id FROM items", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (?1, 6)", [item_id]).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].candidates[0].reps, 6);
+        // Closing the preview performs no write.
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = ?1", [item_id], |r| r.get::<_, i64>(0)).unwrap(), 6);
+        let choices = vec![ReplacementChoice { note_id: 201, item_id, source_uid: preview[0].candidates[0].sources[0].clone() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM srs_state WHERE item_id = ?1", [item_id], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM item_sources WHERE item_id = ?1 AND source_uid = 'ankiconnect:Japanese:201'", [item_id], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 
     #[test]

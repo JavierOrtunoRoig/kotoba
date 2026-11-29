@@ -159,6 +159,37 @@ async fn inspect_ankiconnect(app: tauri::AppHandle, profile: String, deck: Strin
 }
 
 #[tauri::command]
+async fn preview_ankiconnect_replacement(app: tauri::AppHandle, profile: String, deck: String, mapping: models::ImportMapping) -> Result<Vec<ankideck::ReplacementMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
+        }
+        let snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
+        let conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
+        ankideck::preview_replacement(&conn, &profile, &deck, &snapshot, &mapping).map_err(to_err)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn replace_ankiconnect_import(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping, expected: Vec<ankideck::ReplacementMatch>, choices: Vec<ankideck::ReplacementChoice>) -> Result<ImportSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _operation = AnkiOperation::begin(&state.anki_busy)?;
+        {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
+        }
+        let snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
+        let mut conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
+        ankideck::replace_imported(&mut conn, &profile, &deck, &snapshot, &inspection, &mapping, &expected, &choices).map_err(to_err)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
 async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping) -> Result<ImportSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -883,6 +914,8 @@ pub fn run() {
             ankiconnect_last_result,
             ankiconnect_decks,
             inspect_ankiconnect,
+            preview_ankiconnect_replacement,
+            replace_ankiconnect_import,
             import_ankiconnect,
             synchronize_ankiconnect,
             set_ankiconnect_decks,
