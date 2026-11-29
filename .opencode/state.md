@@ -1,5 +1,13 @@
 # Project status
 
+- **Manual AnkiConnect synchronization (#46):** a complete read of the selected deck and its
+  descendants can update known notes, add unambiguous new words and retire missing sources without
+  deleting study history. Returning notes recover their progress; shared words remain eligible
+  while another source is active. The manual result reports additions, updates, retirements and
+  pending conflicts or mappings. Failed reads preserve the previous snapshot. Questions already
+  shown keep their original content. Conflict resolution, automatic sync and audio remain separate
+  work in #49, #47 and #50.
+
 - **AnkiConnect manual import (#45):** Settings can connect to a confirmed profile, select a deck
   and its descendants, review note-type mappings and import text, tags and deck metadata for
   independent practice. The selection and mappings are saved. Potential matches in the existing

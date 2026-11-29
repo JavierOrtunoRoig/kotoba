@@ -13,6 +13,8 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 
 const en: Dict = {
   "Conectar AnkiConnect": "Connect AnkiConnect",
+  "Sincronizar ahora": "Sync now",
+  "Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.": "Sync: {added} added, {updated} updated, {retired} retired, {pending} pending.",
   "El audio aún no se importa.": "Audio is not imported yet.",
   "Se omitieron {count} notas sin lectura o significado.": "Skipped {count} notes without a reading or meaning.",
   "No se puede identificar el perfil activo.": "The active profile could not be identified.",
@@ -451,6 +453,8 @@ const en: Dict = {
 
 const ja: Dict = {
   "Conectar AnkiConnect": "AnkiConnect に接続",
+  "Sincronizar ahora": "今すぐ同期",
+  "Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.": "同期: 追加 {added}、更新 {updated}、除外 {retired}、保留 {pending}。",
   "El audio aún no se importa.": "音声のインポートにはまだ対応していません。",
   "Se omitieron {count} notas sin lectura o significado.": "読みまたは意味のない {count} 件のノートを除外しました。",
   "No se puede identificar el perfil activo.": "現在のプロファイルを識別できません。",

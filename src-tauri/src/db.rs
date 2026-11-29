@@ -285,6 +285,10 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             PRIMARY KEY (item_id, source_uid)
         );
 
+        CREATE TABLE IF NOT EXISTS retired_sources (
+            source_uid TEXT PRIMARY KEY
+        );
+
         CREATE TABLE IF NOT EXISTS review_log (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -332,9 +336,14 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             created_at INTEGER NOT NULL
         );
 
+        CREATE VIEW IF NOT EXISTS eligible_items AS
+        SELECT i.* FROM items i
+        WHERE (EXISTS (SELECT 1 FROM item_sources src WHERE src.item_id = i.id AND NOT EXISTS (SELECT 1 FROM retired_sources retired WHERE retired.source_uid = src.source_uid)) OR NOT EXISTS (SELECT 1 FROM item_sources src WHERE src.item_id = i.id));
+
         CREATE INDEX IF NOT EXISTS idx_srs_due ON srs_state(due_at);
         CREATE INDEX IF NOT EXISTS idx_review_answered ON review_log(answered_at);
         CREATE INDEX IF NOT EXISTS idx_items_pattern ON items(is_pattern);
+        CREATE INDEX IF NOT EXISTS idx_item_sources_uid ON item_sources(source_uid);
         "#,
     )?;
 
@@ -570,7 +579,7 @@ pub fn achievements(conn: &Connection, mastery_percent: i64, include_patterns: b
     let total_reviews: i64 =
         conn.query_row("SELECT COUNT(*) FROM review_log", [], |row| row.get(0))?;
     let mature_words: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM srs_state s JOIN items i ON i.id = s.item_id WHERE s.interval_minutes >= ?1 AND (?2 OR i.is_pattern = 0)",
+        "SELECT COUNT(*) FROM srs_state s JOIN eligible_items i ON i.id = s.item_id WHERE s.interval_minutes >= ?1 AND (?2 OR i.is_pattern = 0)",
         params![MATURE_MINUTES, include_patterns],
         |row| row.get(0),
     )?;
@@ -630,7 +639,7 @@ pub fn sync_achievements(conn: &Connection, mastery_percent: i64, include_patter
 }
 
 pub fn count_items(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))?)
+    Ok(conn.query_row("SELECT COUNT(*) FROM eligible_items", [], |row| row.get(0))?)
 }
 
 pub fn load_settings(conn: &Connection) -> Result<Settings> {
@@ -744,7 +753,7 @@ pub fn next_due_in_seconds(conn: &Connection, include_patterns: bool) -> Result<
         .query_row(
             r#"
             SELECT MIN(s.due_at)
-            FROM items i
+            FROM eligible_items i
             JOIN srs_state s ON s.item_id = i.id
             WHERE (?1 = 1 OR i.is_pattern = 0)
             "#,
@@ -760,7 +769,7 @@ fn new_item_sql() -> String {
     format!(
         r#"
         SELECT {ITEM_COLUMNS}
-        FROM items i
+        FROM eligible_items i
         LEFT JOIN srs_state s ON s.item_id = i.id
         WHERE (?1 = 1 OR i.is_pattern = 0)
           AND i.id <> ?2
@@ -793,7 +802,7 @@ fn query_due(
     let sql = format!(
         r#"
         SELECT {ITEM_COLUMNS}
-        FROM items i
+        FROM eligible_items i
         JOIN srs_state s ON s.item_id = i.id
         WHERE (?1 = 1 OR i.is_pattern = 0)
           AND i.id <> ?2
@@ -816,7 +825,7 @@ pub fn due_count(conn: &Connection, include_patterns: bool) -> Result<i64> {
     Ok(conn.query_row(
         r#"
         SELECT COUNT(*)
-        FROM items i
+        FROM eligible_items i
         JOIN srs_state s ON s.item_id = i.id
         WHERE (?1 = 1 OR i.is_pattern = 0)
           AND s.due_at <= ?2
@@ -831,7 +840,7 @@ pub fn new_count(conn: &Connection, include_patterns: bool) -> Result<i64> {
     Ok(conn.query_row(
         r#"
         SELECT COUNT(*)
-        FROM items i
+        FROM eligible_items i
         LEFT JOIN srs_state s ON s.item_id = i.id
         WHERE (?1 = 1 OR i.is_pattern = 0)
           AND s.item_id IS NULL
@@ -1061,7 +1070,7 @@ pub fn stats(
         0.0
     };
     let mastered: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM srs_state s JOIN items i ON i.id = s.item_id WHERE s.interval_minutes >= ?2 AND (?1 OR i.is_pattern = 0)",
+        "SELECT COUNT(*) FROM srs_state s JOIN eligible_items i ON i.id = s.item_id WHERE s.interval_minutes >= ?2 AND (?1 OR i.is_pattern = 0)",
         params![include_patterns, MATURE_MINUTES],
         |row| row.get(0),
     )?;
@@ -1126,6 +1135,7 @@ fn lessons(conn: &Connection, mastery_percent: i64, include_patterns: bool) -> R
         FROM items i
         LEFT JOIN srs_state s ON s.item_id = i.id
         LEFT JOIN review_log r ON r.item_id = i.id
+        WHERE i.id IN (SELECT id FROM eligible_items)
         GROUP BY i.lesson
         ORDER BY i.lesson
         "#,
@@ -1191,6 +1201,7 @@ fn difficult(conn: &Connection) -> Result<Vec<crate::models::DifficultItem>> {
         FROM items i
         JOIN review_log r ON r.item_id = i.id
         LEFT JOIN srs_state s ON s.item_id = i.id
+        WHERE i.id IN (SELECT id FROM eligible_items)
         GROUP BY i.id
         HAVING failures > 0
         ORDER BY failures DESC, attempts DESC
@@ -1314,6 +1325,7 @@ pub fn clear_library(conn: &mut Connection) -> Result<()> {
         "DELETE FROM review_log;
          DELETE FROM srs_state;
          DELETE FROM item_sources;
+         DELETE FROM retired_sources;
          DELETE FROM items;
          DELETE FROM achievements;
          DELETE FROM streak_repairs;

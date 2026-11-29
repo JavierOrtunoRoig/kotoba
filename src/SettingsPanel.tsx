@@ -137,6 +137,20 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     }
   }
 
+  async function synchronizeAnki() {
+    setBusy(true);
+    setAnkiMessage("");
+    try {
+      const result = await api.synchronizeAnki();
+      setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
+      await onChanged();
+    } catch (error) {
+      setAnkiMessage(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
     const unlisten = listen<ImportProgress>("import:progress", (event) => {
       setProgress(event.payload);
@@ -476,6 +490,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <button type="button" disabled={checkingConnection} onClick={() => setPendingAnkiProfile(null)}>{t("Cancelar")}</button>
         </div>}
         {savedAnki && <p className="muted small">{t("Mazo guardado: {deck} · Perfil: {profile}", savedAnki)}</p>}
+        {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>
           <select id="anki-deck" value={ankiDeck} onChange={(event) => setAnkiDeck(event.currentTarget.value)}>
