@@ -1,10 +1,10 @@
 ﻿import { resolve } from 'node:path';
-if (!process.env.KOTOBA_E2E_PROFILE || !['import', 'history'].includes(process.env.KOTOBA_E2E_PHASE)) {
+if (!process.env.KOTOBA_E2E_PROFILE || !['import', 'history', 'anki', 'anki-first'].includes(process.env.KOTOBA_E2E_PHASE)) {
   throw new Error('Run npm run test:e2e:windows to create an isolated test profile');
 }
 export const config = {
   runner: 'local',
-  specs: ['./e2e/review.spec.js'],
+  specs: [process.env.KOTOBA_E2E_PHASE.startsWith('anki') ? './e2e/anki.spec.js' : './e2e/review.spec.js'],
   maxInstances: 1,
   outputDir: resolve(process.env.KOTOBA_E2E_PROFILE, 'logs'),
   capabilities: [{ browserName: 'tauri' }],

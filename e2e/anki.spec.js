@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+
+describe('AnkiConnect manual import', () => {
+  it('confirms the profile, imports a subdeck and preserves an existing word', async () => {
+    await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
+    const firstRun = process.env.KOTOBA_E2E_PHASE === 'anki-first';
+    const settings = await $(firstRun ? 'button=Conectar AnkiConnect' : 'button*=Ajustes');
+    await settings.waitForDisplayed({ timeout: 30000 });
+    await settings.click();
+    const enable = await $('button[role="switch"][aria-label="Activar AnkiConnect"]');
+    await enable.waitForDisplayed({ timeout: 30000 });
+    await enable.click();
+    await $('button=Guardar cambios').click();
+    const connect = await $('button=Comprobar conexión');
+    await connect.waitForEnabled({ timeout: 30000 });
+    await connect.click();
+    const confirmation = await $('[role="group"][aria-label="Confirmar perfil de Anki"]');
+    await confirmation.waitForDisplayed({ timeout: 30000 });
+    assert.match(await confirmation.getText(), /mismo nombre/);
+    await confirmation.$('button=Confirmar').click();
+    const deck = await $('#anki-deck');
+    await deck.waitForDisplayed({ timeout: 30000 });
+    await browser.execute(() => {
+      const select = document.querySelector('#anki-deck');
+      select.value = 'Japanese';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const inspect = await $('button=Revisar mapeo e importar');
+    await inspect.waitForEnabled({ timeout: 10000 });
+    await inspect.click();
+    const importButton = await $('button=Importar con este mapeo');
+    try { await importButton.waitForEnabled({ timeout: 10000 }); }
+    catch (error) { throw new Error(`${error.message}\nPage: ${await $('body').getText()}`); }
+    await importButton.click();
+    const expectedSummary = firstRun ? 'Importadas 2 palabras; omitidas 0' : 'Importadas 1 palabras; omitidas 1';
+    await browser.waitUntil(async () => (await $('body').getText()).includes(expectedSummary), { timeout: 30000 });
+    const selection = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
+    assert.equal(selection.profile, 'Japanese');
+    assert.equal(selection.deck, 'Japanese');
+    assert.equal(selection.types[0].mapping.reading, 0);
+    const challenge = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('next_challenge')));
+    assert.ok(firstRun ? ['いぬ', 'ねこ'].includes(challenge.item.reading) : challenge.item.reading === 'いぬ');
+    await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
+    await connect.click();
+    await browser.waitUntil(async () => (await $('body').getText()).includes('AnkiConnect returned an HTTP error'), { timeout: 10000 });
+    assert.doesNotMatch(await $('body').getText(), /Conectado\. Perfil activo/);
+    const afterFailure = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('bootstrap')));
+    assert.equal(afterFailure.item_count, 2);
+  });
+});

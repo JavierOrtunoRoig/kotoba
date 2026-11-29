@@ -1,4 +1,5 @@
 mod ankiconnect;
+mod ankideck;
 mod db;
 mod i18n;
 mod import;
@@ -79,6 +80,47 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
 #[tauri::command]
 async fn check_ankiconnect() -> Result<ankiconnect::ConnectionStatus, String> {
     tauri::async_runtime::spawn_blocking(ankiconnect::check).await.map_err(to_err)?
+}
+
+#[tauri::command]
+fn ankiconnect_selection(state: State<AppState>) -> Result<Option<ankideck::Selection>, String> {
+    let conn = state.db.lock().map_err(to_err)?;
+    ankideck::load_selection(&conn).map_err(to_err)
+}
+
+#[tauri::command]
+async fn ankiconnect_decks(profile: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || ankideck::decks(&profile).map_err(to_err)).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn inspect_ankiconnect(app: tauri::AppHandle, profile: String, deck: String) -> Result<models::ImportInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
+        }
+        let snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
+        let conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
+        ankideck::inspect(&conn, &profile, &deck, &snapshot).map_err(to_err)
+    }).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping) -> Result<ImportSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        {
+            let conn = state.db.lock().map_err(to_err)?;
+            if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
+        }
+        let snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
+        let mut conn = state.db.lock().map_err(to_err)?;
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
+        ankideck::import(&mut conn, &profile, &deck, &snapshot, &inspection, &mapping).map_err(to_err)
+    }).await.map_err(to_err)?
 }
 
 #[tauri::command]
@@ -698,6 +740,10 @@ pub fn run() {
             bootstrap,
             get_settings,
             check_ankiconnect,
+            ankiconnect_selection,
+            ankiconnect_decks,
+            inspect_ankiconnect,
+            import_ankiconnect,
             update_settings,
             get_stats,
             import_deck,

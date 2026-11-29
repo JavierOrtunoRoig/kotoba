@@ -15,9 +15,10 @@ import { IconArrow, IconCheck, IconImport, IconRefresh } from "./Icons";
 type Props = {
   language: Language;
   onImported: () => Promise<void> | void;
+  onConnectAnki: () => void;
 };
 
-export default function ImportPanel({ language, onImported }: Props) {
+export default function ImportPanel({ language, onImported, onConnectAnki }: Props) {
   const t = useT(language);
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
@@ -145,6 +146,12 @@ export default function ImportPanel({ language, onImported }: Props) {
                 </>
               )}
             </button>
+
+            <div className="import-actions">
+              <button type="button" className="ghost" disabled={busy} onClick={onConnectAnki}>
+                {t("Conectar AnkiConnect")}
+              </button>
+            </div>
 
             {error && (
               <div className="import-error">
