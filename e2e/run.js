@@ -31,7 +31,13 @@ function run(args, env) {
 }
 try {
   let ankiUnavailable = false;
+  let mediaUnavailable = false;
   fakeAnki = createHttpServer((request, response) => {
+    if (request.url === '/media-fail' || request.url === '/media-ok') {
+      mediaUnavailable = request.url === '/media-fail';
+      response.end('ok');
+      return;
+    }
     if (request.url === '/offline' || request.url === '/online') {
       ankiUnavailable = request.url === '/offline';
       response.end('ok');
@@ -55,10 +61,11 @@ try {
           { cardId: 102, note: 202, deckName: 'Japanese' },
         ],
         notesInfo: [
-          { noteId: 201, modelName: 'Basic', tags: ['animal'], fields: { Front: { value: 'いぬ', order: 0 }, Back: { value: 'dog', order: 1 } } },
-          { noteId: 202, modelName: 'Basic', tags: [], fields: { Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 } } },
+          { noteId: 201, modelName: 'Basic', tags: ['animal'], fields: { Front: { value: 'いぬ', order: 0 }, Back: { value: 'dog', order: 1 }, Audio: { value: '[sound:voice.mp3]', order: 2 } } },
+          { noteId: 202, modelName: 'Basic', tags: [], fields: { Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 }, Audio: { value: '[sound:voice.mp3]', order: 2 } } },
         ],
         modelNamesAndIds: { Basic: 123 },
+        retrieveMediaFile: mediaUnavailable ? false : Buffer.from('audio').toString('base64'),
       };
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));

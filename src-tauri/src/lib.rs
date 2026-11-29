@@ -227,10 +227,11 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
 }
 
 fn record_import_audio_pending(conn: &rusqlite::Connection, summary: &ImportSummary) -> Result<(), String> {
-    if summary.audio_missing > 0 {
+    if summary.audio_missing > 0 || summary.audio_conflicts > 0 {
         save_anki_result(conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": {
             "added": summary.items_inserted, "updated": 0, "retired": 0,
-            "pending": summary.audio_missing, "audio_pending": summary.audio_missing
+            "pending": summary.audio_missing + summary.audio_conflicts, "audio_pending": summary.audio_missing,
+            "audio_conflicts": summary.audio_conflicts
         }}))?;
     }
     Ok(())

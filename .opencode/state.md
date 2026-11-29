@@ -4,8 +4,9 @@
   and stored in the existing local, content-addressed media folder for offline practice.
   Missing or invalid media leaves previous audio intact and does not block new words;
   Settings reports affected notes and subsequent synchronizations retry them. A
-  successful retry clears the audio-pending count. An empty mapped audio field removes
-  audio from an unshared connected word; other active sources retain their audio.
+  successful retry clears the audio-pending count. Matching active sources can update
+  or remove shared audio together; disagreements retain the previous audio and are
+  reported as pending. Sources without recorded media retain their existing audio.
   API reference: https://github.com/cjappl/anki-connect#retrievemediafile
 
 - **Link imported Anki decks (#48):** Settings previews matching imported words,

@@ -20,6 +20,7 @@ const URL: &str = "http://127.0.0.1:8765";
 const CONFIG_KEY: &str = "ankiconnect_import";
 const MEMBERSHIP_KEY: &str = "ankiconnect_membership";
 const AUDIO_WARNING: &str = "Some audio could not be retrieved; it will be retried during synchronization.";
+const AUDIO_CONFLICT_WARNING: &str = "Audio differs between active sources.";
 
 /// Existing imported content that might correspond to a connected note.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -170,21 +171,23 @@ pub fn replace_imported(
         }
         let mut summary = import(conn, profile, deck, snapshot, inspection, mapping)?;
         for choice in choices.iter().filter(|choice| choice.note_id >= 0 && !choice.source_uid.is_empty()) {
+            let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
             match snapshot.audio.get(&choice.note_id) {
                 Some(AudioResult::Ready(filename, is_new)) => {
-                    let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
-                    let shared: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![choice.item_id, uid], |r| r.get(0))?;
-                    if shared {
-                        conn.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND (audio_file IS NULL OR audio_file = '')", params![filename, choice.item_id])?;
-                    } else {
-                        conn.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2", params![filename, choice.item_id])?;
+                    match shared_audio_agreement(conn, choice.item_id, &uid, profile, snapshot, Some(filename))? {
+                        SharedAudio::Agreed => { conn.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2", params![filename, choice.item_id])?; },
+                        SharedAudio::Conflict => summary.audio_conflicts += 1,
+                        SharedAudio::Waiting => summary.audio_missing += 1,
                     }
                     if *is_new { summary.audio_extracted += 1; } else { summary.audio_reused += 1; }
                 },
                 Some(AudioResult::Missing) => summary.audio_missing += 1,
                 Some(AudioResult::Absent) => {
-                    let uid = format!("ankiconnect:{profile}:{}", choice.note_id);
-                    conn.execute("UPDATE items SET audio_file = NULL WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources))", params![choice.item_id, uid])?;
+                    match shared_audio_agreement(conn, choice.item_id, &uid, profile, snapshot, None)? {
+                        SharedAudio::Agreed => { conn.execute("UPDATE items SET audio_file = NULL WHERE id = ?1", [choice.item_id])?; },
+                        SharedAudio::Conflict => summary.audio_conflicts += 1,
+                        SharedAudio::Waiting => summary.audio_missing += 1,
+                    }
                 },
                 None => (),
             }
@@ -192,6 +195,7 @@ pub fn replace_imported(
         if summary.audio_missing > 0 && !summary.warnings.iter().any(|warning| warning == AUDIO_WARNING) {
             summary.warnings.push(AUDIO_WARNING.into());
         }
+        if summary.audio_conflicts > 0 { summary.warnings.push(AUDIO_CONFLICT_WARNING.into()); }
         Ok(summary)
     })();
     match result {
@@ -713,6 +717,45 @@ pub struct SyncSummary {
     pub pending: i64,
     #[serde(default)]
     pub audio_pending: i64,
+    #[serde(default)]
+    pub audio_conflicts: i64,
+}
+
+enum SharedAudio {
+    Agreed,
+    Conflict,
+    Waiting,
+}
+
+fn shared_audio_agreement(
+    conn: &Connection,
+    item_id: i64,
+    uid: &str,
+    profile: &str,
+    snapshot: &Snapshot,
+    desired: Option<&str>,
+) -> Result<SharedAudio> {
+    let current: Option<String> = conn.query_row("SELECT audio_file FROM items WHERE id = ?1", [item_id], |row| row.get(0))?;
+    let prefix = format!("ankiconnect:{profile}:");
+    let mut stmt = conn.prepare("SELECT source_uid FROM item_sources WHERE item_id = ?1 AND source_uid <> ?2 AND source_uid NOT IN (SELECT source_uid FROM retired_sources)")?;
+    let sources = stmt.query_map(params![item_id, uid], |row| row.get::<_, String>(0))?;
+    let mut waiting = false;
+    let mut conflict = false;
+    for source in sources {
+        let source = source?;
+        let other = source.strip_prefix(&prefix).and_then(|id| id.parse::<i64>().ok()).and_then(|id| snapshot.audio.get(&id));
+        match other {
+            Some(AudioResult::Ready(filename, _)) => conflict |= Some(filename.as_str()) != desired,
+            Some(AudioResult::Absent) => conflict |= desired.is_some(),
+            Some(AudioResult::Missing) => waiting = true,
+            None => {
+                // A non-connected source has no per-source media record. Preserve its
+                // existing audio unless the word did not previously have any.
+                if current.is_some() && current.as_deref() != desired { conflict = true; }
+            },
+        }
+    }
+    Ok(if conflict { SharedAudio::Conflict } else if waiting { SharedAudio::Waiting } else { SharedAudio::Agreed })
 }
 
 pub fn synchronize(
@@ -721,6 +764,9 @@ pub fn synchronize(
     snapshot: &Snapshot,
 ) -> Result<SyncSummary> {
     let mut summary = SyncSummary::default();
+    let mut audio_candidates: BTreeMap<i64, (String, Option<&str>)> = BTreeMap::new();
+    let mut updated_items = BTreeSet::new();
+    let mut new_items = BTreeSet::new();
     let tx = conn.transaction()?;
     tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
     save_membership(&tx, &snapshot.membership)?;
@@ -745,6 +791,10 @@ pub fn synchronize(
             )? as i64;
         }
     }
+    // All sources in this complete snapshot are active before comparing shared audio.
+    for uid in &seen {
+        tx.execute("DELETE FROM retired_sources WHERE source_uid = ?1 AND EXISTS (SELECT 1 FROM item_sources WHERE source_uid = ?1)", [uid])?;
+    }
     for note in &snapshot.notes {
         let uid = format!("{prefix}{}", note.id);
         let existing: Option<i64> = tx
@@ -754,9 +804,6 @@ pub fn synchronize(
                 |r| r.get(0),
             )
             .optional()?;
-        if existing.is_some() {
-            tx.execute("DELETE FROM retired_sources WHERE source_uid = ?1", [&uid])?;
-        }
         let mid = snapshot.model_ids[&note.model];
         let (fields, values) = ordered_fields(note)?;
         let Some(kind) = selection
@@ -807,10 +854,10 @@ pub fn synchronize(
         let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
         let meaning_plain = text::normalize_key(&meaning);
         let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
-        let audio = match snapshot.audio.get(&note.id) {
-            Some(AudioResult::Ready(filename, _)) => Some(filename.as_str()),
+        let desired_audio = match snapshot.audio.get(&note.id) {
+            Some(AudioResult::Ready(filename, _)) => Some(Some(filename.as_str())),
             Some(AudioResult::Missing) => { summary.pending += 1; summary.audio_pending += 1; None },
-            Some(AudioResult::Absent) => None,
+            Some(AudioResult::Absent) => Some(None),
             None => None,
         };
         if let Some(id) = existing {
@@ -825,19 +872,15 @@ pub fn synchronize(
                 if !unchanged {
                     summary.pending += 1;
                 }
-                if unchanged && let Some(audio) = audio {
-                    tx.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND (audio_file IS NULL OR audio_file = '')", params![audio, id])?;
+                if unchanged && shared && !collision && let Some(desired) = desired_audio {
+                    audio_candidates.entry(id).or_insert((uid.clone(), desired));
                 }
                 continue;
             }
             let text_updated = tx.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12 AND (kanji IS NOT ?1 OR reading <> ?2 OR meaning <> ?3 OR kanji_gloss IS NOT ?5 OR lesson <> ?6 OR category <> ?7 OR tags <> ?8)", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, is_pattern, irregular, dedup_key, id])?;
             tx.execute("UPDATE item_sources SET lesson = ?1, category = ?2 WHERE item_id = ?3 AND source_uid = ?4", params![lesson, category, id, uid])?;
-            let audio_updated = match snapshot.audio.get(&note.id) {
-                Some(AudioResult::Ready(filename, _)) => tx.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND audio_file IS NOT ?1", params![filename, id])?,
-                Some(AudioResult::Absent) => tx.execute("UPDATE items SET audio_file = NULL WHERE id = ?1 AND audio_file IS NOT NULL", [id])?,
-                _ => 0,
-            };
-            summary.updated += i64::from(text_updated > 0 || audio_updated > 0);
+            if text_updated > 0 { updated_items.insert(id); }
+            if let Some(desired) = desired_audio { audio_candidates.entry(id).or_insert((uid.clone(), desired)); }
         } else {
             let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND (kanji IS NOT ?2 OR kanji_gloss IS NOT ?3 OR lesson <> ?4 OR category <> ?5 OR tags <> ?6))", params![dedup_key, (!kanji.is_empty()).then_some(kanji.as_str()), (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags], |r| r.get(0))?;
             if conflict {
@@ -851,7 +894,7 @@ pub fn synchronize(
                 meaning: &meaning,
                 meaning_plain: &meaning_plain,
                 kanji_gloss: (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()),
-                audio_file: audio,
+                audio_file: None,
                 lesson: &lesson,
                 category: &category,
                 tags: &tags,
@@ -860,17 +903,28 @@ pub fn synchronize(
                 dedup_key: &dedup_key,
             };
             match db::insert_item(&tx, &item)? {
-                db::InsertOutcome::Inserted => summary.added += 1,
-                db::InsertOutcome::Merged => {
+                outcome @ (db::InsertOutcome::Inserted | db::InsertOutcome::Merged) => {
                     summary.added += 1;
-                    if let Some(audio) = audio {
-                        tx.execute("UPDATE items SET audio_file = ?1 WHERE dedup_key = ?2 AND (audio_file IS NULL OR audio_file = '')", params![audio, dedup_key])?;
-                    }
+                    let id: i64 = tx.query_row("SELECT item_id FROM item_sources WHERE source_uid = ?1", [&uid], |row| row.get(0))?;
+                    if matches!(outcome, db::InsertOutcome::Inserted) { new_items.insert(id); }
+                    if let Some(desired) = desired_audio { audio_candidates.entry(id).or_insert((uid.clone(), desired)); }
                 },
                 db::InsertOutcome::Skipped => summary.pending += 1,
             }
         }
     }
+    // Reconcile only after every new and returning source has been linked.
+    for (id, (uid, desired)) in audio_candidates {
+        match shared_audio_agreement(&tx, id, &uid, &selection.profile, snapshot, desired)? {
+            SharedAudio::Agreed => {
+                let changed = tx.execute("UPDATE items SET audio_file = ?1 WHERE id = ?2 AND audio_file IS NOT ?1", params![desired, id])?;
+                if changed > 0 && !new_items.contains(&id) { updated_items.insert(id); }
+            },
+            SharedAudio::Conflict => { summary.pending += 1; summary.audio_conflicts += 1; },
+            SharedAudio::Waiting => (),
+        }
+    }
+    summary.updated = updated_items.len() as i64;
     tx.commit()?;
     Ok(summary)
 }
@@ -1740,6 +1794,119 @@ mod tests {
         let result = synchronize(&mut conn, &selection, &snapshot).unwrap();
         assert_eq!((result.updated, result.pending), (1, 0));
         assert!(!db::item_by_id(&conn, 1).unwrap().has_audio);
+    }
+
+    #[test]
+    fn shared_audio_conflicts_are_reported_and_matching_sources_can_recover() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut initial = snapshot_responses();
+        initial[4][0]["deckName"] = json!("Japanese");
+        initial[5][1]["fields"]["Front"]["value"] = initial[5][0]["fields"]["Front"]["value"].clone();
+        initial[5][1]["fields"]["Back"]["value"] = initial[5][0]["fields"]["Back"]["value"].clone();
+        initial[5][1]["tags"] = initial[5][0]["tags"].clone();
+        for note in initial[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:a.mp3]","order":2});
+        }
+        let mut conflicting = initial.clone();
+        conflicting[5][0]["fields"]["Audio"]["value"] = json!("[sound:b.mp3]");
+        let mut matching = conflicting.clone();
+        matching[5][1]["fields"]["Audio"]["value"] = json!("[sound:b.mp3]");
+        let mut removed = matching.clone();
+        for note in removed[5].as_array_mut().unwrap() { note["fields"]["Audio"]["value"] = json!(""); }
+        let (url, server) = fake_anki([
+            initial, vec![json!("YQ=="),json!(6),json!("Japanese")],
+            conflicting, vec![json!("Yg=="),json!("YQ=="),json!(6),json!("Japanese")],
+            matching, vec![json!("Yg=="),json!(6),json!("Japanese")], removed,
+        ].concat());
+        let client = Client::new(&url).unwrap();
+        let mut first = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &first).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
+        client.load_audio(&mut first, &selection, media.path()).unwrap();
+        import(&mut conn, "Japanese", "Japanese", &first, &inspection, &mapping).unwrap();
+        synchronize(&mut conn, &selection, &first).unwrap();
+        let original: String = conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO retired_sources (source_uid) VALUES ('ankiconnect:Japanese:202')", []).unwrap();
+        let mut conflict = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut conflict, &selection, media.path()).unwrap();
+        assert_eq!(synchronize(&mut conn, &selection, &conflict).unwrap().pending, 1);
+        assert_eq!(conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), original);
+        let mut agreement = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut agreement, &selection, media.path()).unwrap();
+        assert_eq!(synchronize(&mut conn, &selection, &agreement).unwrap().pending, 0);
+        let updated: String = conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(std::fs::read(media.path().join(updated)).unwrap(), b"b");
+        let mut no_audio = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut no_audio, &selection, media.path()).unwrap();
+        assert_eq!(synchronize(&mut conn, &selection, &no_audio).unwrap().pending, 0);
+        assert!(!db::item_by_id(&conn, 1).unwrap().has_audio);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn replacing_an_import_reports_conflicting_audio_from_another_source() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, audio_file, created_at) VALUES ('legacy', 'ねこ', 'cat', 'cat', 'ねこ|cat', 'old.mp3', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'legacy'), (1, 'other')", []).unwrap();
+        let mut responses = snapshot_responses();
+        for note in responses[5].as_array_mut().unwrap() {
+            note["fields"]["Audio"] = json!({"value":"[sound:new.mp3]","order":2});
+        }
+        let (url, server) = fake_anki([responses, vec![json!("bmV3"),json!(6),json!("Japanese")]].concat());
+        let client = Client::new(&url).unwrap();
+        let mut snapshot = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
+        client.load_audio(&mut snapshot, &selection, media.path()).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "legacy".into() }];
+        let summary = replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(summary.audio_conflicts, 1);
+        assert_eq!(conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), "old.mp3");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn new_duplicate_cannot_overwrite_prior_audio_before_conflict_is_detected() {
+        let mut conn = database();
+        let media = tempfile::tempdir().unwrap();
+        let mut changed = snapshot_responses();
+        changed[4][0]["deckName"] = json!("Japanese");
+        changed[5][1]["fields"]["Front"]["value"] = changed[5][0]["fields"]["Front"]["value"].clone();
+        changed[5][1]["fields"]["Back"]["value"] = changed[5][0]["fields"]["Back"]["value"].clone();
+        changed[5][1]["tags"] = changed[5][0]["tags"].clone();
+        changed[5][0]["fields"]["Audio"] = json!({"value":"[sound:b.mp3]","order":2});
+        changed[5][1]["fields"]["Audio"] = json!({"value":"[sound:c.mp3]","order":2});
+        let mut first = changed.clone();
+        first[3] = json!([101]);
+        first[4].as_array_mut().unwrap().pop();
+        first[5].as_array_mut().unwrap().pop();
+        first[5][0]["fields"]["Audio"]["value"] = json!("[sound:a.mp3]");
+        let (url, server) = fake_anki([first, vec![json!("YQ=="),json!(6),json!("Japanese")], changed, vec![json!("Yg=="),json!("Yw=="),json!(6),json!("Japanese")]].concat());
+        let client = Client::new(&url).unwrap();
+        let mut initial = client.snapshot("Japanese", "Japanese").unwrap();
+        let inspection = inspect(&conn, "Japanese", "Japanese", &initial).unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123,
+            mapping: FieldMapping { reading: Some(0), meaning: Some(1), audio: Some(2), ..Default::default() }
+        }], ..Default::default() };
+        let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
+        client.load_audio(&mut initial, &selection, media.path()).unwrap();
+        import(&mut conn, "Japanese", "Japanese", &initial, &inspection, &mapping).unwrap();
+        let old: String = conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get(0)).unwrap();
+        let mut next = client.snapshot("Japanese", "Japanese").unwrap();
+        client.load_audio(&mut next, &selection, media.path()).unwrap();
+        let summary = synchronize(&mut conn, &selection, &next).unwrap();
+        assert_eq!((summary.added, summary.audio_conflicts), (1, 1));
+        assert_eq!(conn.query_row("SELECT audio_file FROM items WHERE id = 1", [], |r| r.get::<_, String>(0)).unwrap(), old);
+        server.join().unwrap();
     }
 
     #[test]
