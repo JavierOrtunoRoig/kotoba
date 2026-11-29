@@ -31,9 +31,16 @@ function run(args, env) {
 }
 try {
   let ankiUnavailable = false;
+  let ankiMode = 'normal';
   fakeAnki = createHttpServer((request, response) => {
+    if (request.url === '/conflict' || request.url === '/mapping') {
+      ankiMode = request.url.slice(1);
+      response.end('ok');
+      return;
+    }
     if (request.url === '/offline' || request.url === '/online') {
       ankiUnavailable = request.url === '/offline';
+      if (!ankiUnavailable) ankiMode = 'normal';
       response.end('ok');
       return;
     }
@@ -60,6 +67,14 @@ try {
         ],
         modelNamesAndIds: { Basic: 123 },
       };
+      if (ankiMode === 'conflict' || ankiMode === 'mapping') {
+        results.findCards.push(103);
+        results.cardsInfo.push({ cardId: 103, note: 203, deckName: 'Japanese::Lesson 1' });
+        results.notesInfo.push({ ...results.notesInfo[0], noteId: 203, tags: ['different'] });
+      }
+      if (ankiMode === 'mapping') {
+        results.notesInfo = results.notesInfo.map((note) => ({ ...note, fields: { ...note.fields, Extra: { value: '', order: 2 } } }));
+      }
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));
     });

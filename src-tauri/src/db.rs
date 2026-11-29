@@ -289,6 +289,18 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             source_uid TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS anki_source_content (
+            source_uid TEXT NOT NULL,
+            item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            content TEXT NOT NULL,
+            PRIMARY KEY (item_id, source_uid)
+        );
+
+        CREATE TABLE IF NOT EXISTS anki_source_choices (
+            item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            source_uid TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS study_resets (
             item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
             after_review_id INTEGER NOT NULL

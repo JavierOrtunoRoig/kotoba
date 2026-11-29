@@ -13,6 +13,7 @@ import {
   type ImportMapping,
   type ImportProgress,
   type AnkiConnectSelection,
+  type AnkiSourceConflict,
   type ReplacementMatch,
   type Settings,
 } from "./api";
@@ -71,10 +72,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [ankiDeck, setAnkiDeck] = useState("");
   const [savedAnki, setSavedAnki] = useState<AnkiConnectSelection | null>(null);
   const [ankiInspection, setAnkiInspection] = useState(false);
+  const [reviewingAnkiMappings, setReviewingAnkiMappings] = useState(false);
   const [ankiMessage, setAnkiMessage] = useState("");
   const [replacement, setReplacement] = useState<{ mapping: ImportMapping; inspection: ImportInspection; matches: ReplacementMatch[] } | null>(null);
   const [replacementSources, setReplacementSources] = useState<Record<number, string>>({});
   const [ankiLastResult, setAnkiLastResult] = useState<Awaited<ReturnType<typeof api.ankiLastResult>>>(null);
+  const [ankiConflicts, setAnkiConflicts] = useState<AnkiSourceConflict[]>([]);
+  const [conflictChoices, setConflictChoices] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -86,7 +90,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
 
   useEffect(() => {
     api.ankiSelection().then(setSavedAnki).catch(() => undefined);
-    const refresh = () => { void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); };
+    const refresh = () => { void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); void api.ankiConflicts().then(setAnkiConflicts).catch(() => undefined); };
     refresh();
     const timer = window.setInterval(refresh, 5000);
     return () => window.clearInterval(timer);
@@ -154,6 +158,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     setAnkiMessage("");
     try {
       const result = await api.synchronizeAnki();
+      setAnkiConflicts(await api.ankiConflicts());
       setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
       await onChanged();
     } catch (error) {
@@ -328,6 +333,21 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   }
 
   async function runMappedImport(mapping: ImportMapping) {
+    if (reviewingAnkiMappings && inspection) {
+      setBusy(true);
+      try {
+        const result = await api.reviewAnkiMappings(inspection, mapping);
+        setAnkiLastResult(await api.ankiLastResult());
+        setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
+        setInspection(null);
+        setReviewingAnkiMappings(false);
+        setAnkiInspection(false);
+        setAnkiConflicts(await api.ankiConflicts());
+        await onChanged();
+      } catch (error) { setAnkiMessage(String(error)); }
+      finally { setBusy(false); }
+      return;
+    }
     if (ankiInspection && inspection && ankiProfile && ankiDeck) {
       setBusy(true);
       setAnkiMessage("");
@@ -555,7 +575,32 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         {ankiLastResult && <p role="status" className="muted small">
           {new Date(ankiLastResult.time).toLocaleString(settings.language)}: {ankiLastResult.error ?? (ankiLastResult.summary && t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary))}
         </p>}
+        {!!ankiLastResult?.summary?.pending && <p className="muted small">{t("Hay notas pendientes. Revisa los mapeos y los conflictos antes de sincronizar de nuevo.")}</p>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
+        {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => {
+          setBusy(true);
+          setAnkiMessage("");
+          void api.inspectAnkiMappings().then((result) => { setReviewingAnkiMappings(true); setAnkiInspection(true); setInspection(result); }).catch((error) => setAnkiMessage(String(error))).finally(() => setBusy(false));
+        }}>{t("Revisar mapeos")}</button>}
+        {ankiConflicts.length > 0 && <div role="group" aria-label={t("Conflictos de fuentes")}>
+          <h3>{t("Conflictos de fuentes")}</h3>
+          <p>{t("Elige qué fuente usar para cada palabra. Se conservará tu elección en las próximas sincronizaciones.")}</p>
+          {ankiConflicts.map((conflict) => <fieldset key={conflict.item_id} disabled={busy || !boot.settings.ankiconnect_enabled}>
+            <legend>{t("Palabra: {reading}", { reading: conflict.sources[0]?.content.reading ?? "" })}</legend>
+            {conflict.sources.map((source) => <label className="field" key={source.source_uid}>
+              <input type="radio" name={`anki-conflict-${conflict.item_id}`} value={source.source_uid} checked={conflictChoices[conflict.item_id] === source.source_uid} onChange={() => setConflictChoices((previous) => ({ ...previous, [conflict.item_id]: source.source_uid }))} />
+              <span><strong>{source.content.reading} — {source.content.meaning}</strong><br />{[source.content.kanji, source.content.gloss, source.content.lesson, source.content.category, source.content.tags].filter(Boolean).join(" · ")}<br /><small>{source.source_uid}</small></span>
+            </label>)}
+            <button type="button" disabled={!conflictChoices[conflict.item_id]} onClick={() => {
+              setBusy(true);
+              void api.resolveAnkiConflict(conflict, conflictChoices[conflict.item_id]).then(async () => {
+                setAnkiConflicts(await api.ankiConflicts());
+                setConflictChoices((previous) => { const next = { ...previous }; delete next[conflict.item_id]; return next; });
+                await onChanged();
+              }).catch((error) => { setAnkiMessage(String(error)); void api.ankiConflicts().then(setAnkiConflicts); }).finally(() => setBusy(false));
+            }}>{t("Usar fuente seleccionada")}</button>
+          </fieldset>)}
+        </div>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>
           <select id="anki-deck" disabled={!!replacement} value={ankiDeck} onChange={(event) => setAnkiDeck(event.currentTarget.value)}>
@@ -1275,11 +1320,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           inspection={inspection}
           language={settings.language}
           busy={busy}
+          reviewing={reviewingAnkiMappings}
           error={ankiInspection ? ankiMessage : null}
           onCancel={() => {
             setInspection(null);
             setPendingPath(null);
             setAnkiInspection(false);
+            setReviewingAnkiMappings(false);
           }}
           onImport={runMappedImport}
         />
