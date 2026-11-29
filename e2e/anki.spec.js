@@ -32,7 +32,24 @@ describe('AnkiConnect manual import', () => {
     try { await importButton.waitForEnabled({ timeout: 10000 }); }
     catch (error) { throw new Error(`${error.message}\nPage: ${await $('body').getText()}`); }
     await importButton.click();
-    const expectedSummary = firstRun ? 'Importadas 2 palabras; omitidas 0' : 'Importadas 1 palabras; omitidas 1';
+    if (!firstRun) {
+      const preview = await $('[role="group"][aria-label="Revisar reemplazo del mazo"]');
+      await preview.waitForDisplayed({ timeout: 30000 });
+      assert.match(await preview.getText(), /ねこ/);
+      await preview.$('button=Cancelar').click();
+      const unchanged = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
+      assert.equal(unchanged, null);
+      await inspect.click();
+      const retryImport = await $('button=Importar con este mapeo');
+      await retryImport.waitForEnabled({ timeout: 10000 });
+      await retryImport.click();
+      const retryPreview = await $('[role="group"][aria-label="Revisar reemplazo del mazo"]');
+      await retryPreview.waitForDisplayed({ timeout: 30000 });
+      const source = await retryPreview.$('select');
+      await source.selectByVisibleText('Conservar la palabra importada');
+      await retryPreview.$('button=Confirmar reemplazo').click();
+    }
+    const expectedSummary = firstRun ? 'Importadas 2 palabras; omitidas 0' : 'Mazo vinculado. Se omitieron 1';
     await browser.waitUntil(async () => (await $('body').getText()).includes(expectedSummary), { timeout: 30000 });
     const selection = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
     assert.equal(selection.profile, 'Japanese');
