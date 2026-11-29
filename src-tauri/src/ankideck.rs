@@ -708,6 +708,16 @@ pub fn list_conflicts(conn: &Connection) -> Result<Vec<SourceConflict>> {
     Ok(conflicts)
 }
 
+pub fn pending_conflict_notes(conn: &Connection) -> Result<i64> {
+    let mut pending = 0;
+    for conflict in list_conflicts(conn)? {
+        let current = item_content(conn, conflict.item_id)?;
+        let notes = conflict.sources.iter().filter(|source| source.source_uid.starts_with("ankiconnect:") && source.content != current).count();
+        pending += notes.max(1) as i64;
+    }
+    Ok(pending)
+}
+
 pub fn list_collisions(conn: &Connection) -> Result<Vec<SourceCollision>> {
     let mut stmt = conn.prepare("SELECT DISTINCT item_id FROM anki_source_content ORDER BY item_id")?;
     let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -737,7 +747,23 @@ pub fn resolve_conflict(conn: &mut Connection, expected: &SourceConflict, source
     let source = current.sources.iter().find(|source| source.source_uid == source_uid).context("Choose one of the available sources")?;
     apply_source_content(&tx, current.item_id, &source.content)?;
     tx.execute("INSERT INTO anki_source_choices (item_id, source_uid) VALUES (?1, ?2) ON CONFLICT(item_id) DO UPDATE SET source_uid = excluded.source_uid", params![current.item_id, source_uid])?;
+    refresh_pending_conflicts(&tx)?;
     tx.commit()?;
+    Ok(())
+}
+
+fn refresh_pending_conflicts(conn: &Connection) -> Result<()> {
+    let saved: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |row| row.get(0)).optional()?;
+    if let Some(mut result) = saved.and_then(|value| serde_json::from_str::<Value>(&value).ok()) {
+        if let Some(summary) = result.get_mut("summary") {
+            if let (Some(pending), Some(old_conflicts)) = (summary.get("pending").and_then(Value::as_i64), summary.get("conflicts_pending").and_then(Value::as_i64)) {
+                let conflicts = pending_conflict_notes(conn)?;
+                summary["pending"] = json!((pending - old_conflicts).max(0) + conflicts);
+                summary["conflicts_pending"] = json!(conflicts);
+                conn.execute("UPDATE settings SET value = ?1 WHERE key = 'ankiconnect_last_result'", [result.to_string()])?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -886,7 +912,7 @@ pub fn synchronize(
             if collision { summary.pending += 1; } else { summary.updated += apply_source_content(&tx, id, &source.content)? as i64; }
         }
     }
-    summary.conflicts_pending = list_conflicts(&tx)?.len() as i64;
+    summary.conflicts_pending = pending_conflict_notes(&tx)?;
     summary.pending += summary.conflicts_pending;
     tx.commit()?;
     Ok(summary)
@@ -1389,6 +1415,91 @@ mod tests {
         assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
         assert_eq!(db::item_by_id(&conn, 2).unwrap().meaning, "dog");
         assert_eq!(conn.query_row("SELECT SUM(reps) FROM srs_state", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
+    }
+
+    #[test]
+    fn source_choice_survives_reopening_the_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        db::migrate(&mut conn).unwrap();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:original')", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Back"]["value"] = json!("feline");
+        let (url, server) = fake_anki(changed.clone());
+        assert_eq!(sync_at(&mut conn, &url).unwrap().pending, 1);
+        server.join().unwrap();
+        let conflict = list_conflicts(&conn).unwrap().remove(0);
+        resolve_conflict(&mut conn, &conflict, "file:original").unwrap();
+        drop(conn);
+        let mut reopened = Connection::open(&path).unwrap();
+        db::migrate(&mut reopened).unwrap();
+        changed[5][0]["fields"]["Back"]["value"] = json!("changed after restart");
+        let (url, server) = fake_anki(changed);
+        assert_eq!(sync_at(&mut reopened, &url).unwrap().pending, 0);
+        server.join().unwrap();
+        assert_eq!(db::item_by_id(&reopened, 1).unwrap().meaning, "cat");
+        assert!(list_conflicts(&reopened).unwrap().is_empty());
+    }
+
+    #[test]
+    fn restoring_the_chosen_source_keeps_the_choice_after_retirement() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:original')", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Back"]["value"] = json!("feline");
+        let (url, server) = fake_anki(changed.clone());
+        sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        let conflict = list_conflicts(&conn).unwrap().remove(0);
+        resolve_conflict(&mut conn, &conflict, "ankiconnect:Japanese:201").unwrap();
+        conn.execute("INSERT INTO retired_sources (source_uid) VALUES ('ankiconnect:Japanese:201')", []).unwrap();
+        assert_eq!(list_conflicts(&conn).unwrap().len(), 1);
+        let (url, server) = fake_anki(changed);
+        assert_eq!(sync_at(&mut conn, &url).unwrap().pending, 0);
+        server.join().unwrap();
+        assert!(list_conflicts(&conn).unwrap().is_empty());
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "feline");
+    }
+
+    #[test]
+    fn pending_count_includes_each_conflicting_note_on_a_shared_word() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        let mut changed = snapshot_responses();
+        for (card, note) in [(103, 203), (104, 204)] {
+            changed[3].as_array_mut().unwrap().push(json!(card));
+            changed[4].as_array_mut().unwrap().push(json!({"cardId":card,"note":note,"deckName":"Japanese::Lesson 1"}));
+            let mut source = changed[5][0].clone();
+            source["noteId"] = json!(note);
+            source["tags"] = json!(["different"]);
+            changed[5].as_array_mut().unwrap().push(source);
+        }
+        let (url, server) = fake_anki(changed);
+        let summary = sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        assert_eq!(summary.pending, 2);
+        assert_eq!(list_conflicts(&conn).unwrap().len(), 1);
+        conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_last_result', ?1)", [json!({"summary":{"pending":3,"conflicts_pending":2}}).to_string()]).unwrap();
+        let conflict = list_conflicts(&conn).unwrap().remove(0);
+        resolve_conflict(&mut conn, &conflict, "ankiconnect:Japanese:201").unwrap();
+        assert_eq!(pending_conflict_notes(&conn).unwrap(), 0);
+        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["pending"], 1);
     }
 
     #[test]
