@@ -599,6 +599,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
               setBusy(true);
               void api.resolveAnkiConflict(conflict, conflictChoices[conflict.item_id]).then(async () => {
                 setAnkiConflicts(await api.ankiConflicts());
+                setAnkiCollisions(await api.ankiCollisions());
                 setAnkiLastResult(await api.ankiLastResult());
                 setConflictChoices((previous) => { const next = { ...previous }; delete next[conflict.item_id]; return next; });
                 await onChanged();

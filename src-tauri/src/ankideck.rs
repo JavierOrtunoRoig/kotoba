@@ -776,7 +776,8 @@ pub fn resolve_conflict(conn: &mut Connection, expected: &SourceConflict, source
     let current = list_conflicts(&tx)?.into_iter().find(|conflict| conflict.item_id == expected.item_id).context("Conflict is no longer available")?;
     if current != *expected { bail!("Conflict changed; review the current sources"); }
     let source = current.sources.iter().find(|source| source.source_uid == source_uid).context("Choose one of the available sources")?;
-    apply_source_content(&tx, current.item_id, &source.content)?;
+    let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![source_key(&source.content), current.item_id], |r| r.get(0))?;
+    if !collision { apply_source_content(&tx, current.item_id, &source.content)?; }
     tx.execute("INSERT INTO anki_source_choices (item_id, source_uid) VALUES (?1, ?2) ON CONFLICT(item_id) DO UPDATE SET source_uid = excluded.source_uid", params![current.item_id, source_uid])?;
     refresh_pending_conflicts(&tx)?;
     tx.commit()?;
@@ -1532,6 +1533,36 @@ mod tests {
         server.join().unwrap();
         assert_eq!(db::count_items(&conn).unwrap(), 1);
         assert_eq!(db::item_by_id(&conn, 2).unwrap().meaning, "dog");
+    }
+
+    #[test]
+    fn choosing_a_shared_source_that_matches_another_word_requests_progress_choice() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:original')", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Front"]["value"] = json!("いぬ");
+        changed[5][0]["fields"]["Back"]["value"] = json!("dog");
+        let (url, server) = fake_anki(changed);
+        let summary = sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        assert_eq!(summary.pending, 1);
+        conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_last_result', ?1)", [json!({"summary": summary}).to_string()]).unwrap();
+        let conflict = list_conflicts(&conn).unwrap().remove(0);
+        resolve_conflict(&mut conn, &conflict, "ankiconnect:Japanese:201").unwrap();
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
+        assert_eq!(list_collisions(&conn).unwrap().len(), 1);
+        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["pending"], 1);
+        let collision = list_collisions(&conn).unwrap().remove(0);
+        resolve_collision(&mut conn, &collision, 2).unwrap();
+        assert_eq!(db::count_items(&conn).unwrap(), 1);
+        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["pending"], 0);
     }
 
     #[test]
