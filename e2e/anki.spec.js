@@ -45,12 +45,18 @@ describe('AnkiConnect manual import', () => {
       await retryImport.click();
       const retryPreview = await $('[role="group"][aria-label="Revisar reemplazo del mazo"]');
       await retryPreview.waitForDisplayed({ timeout: 30000 });
-      const source = await retryPreview.$('select');
-      await source.selectByVisibleText('Conservar la palabra importada');
-      await retryPreview.$('button=Confirmar reemplazo').click();
+      await browser.execute(() => {
+        const source = document.querySelector('[role="group"][aria-label="Revisar reemplazo del mazo"] select');
+        source.value = '__keep__';
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const confirm = await retryPreview.$('button=Confirmar reemplazo');
+      await confirm.waitForEnabled({ timeout: 10000 });
+      await confirm.click();
     }
     const expectedSummary = firstRun ? 'Importadas 2 palabras; omitidas 0' : 'Mazo vinculado. Se omitieron 1';
-    await browser.waitUntil(async () => (await $('body').getText()).includes(expectedSummary), { timeout: 30000 });
+    try { await browser.waitUntil(async () => (await $('body').getText()).includes(expectedSummary), { timeout: 30000 }); }
+    catch (error) { throw new Error(`${error.message}\nPage: ${await $('body').getText()}`); }
     const selection = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
     assert.equal(selection.profile, 'Japanese');
     assert.equal(selection.deck, 'Japanese');
