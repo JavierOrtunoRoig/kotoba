@@ -1,5 +1,14 @@
 # Project status
 
+- **AnkiConnect mapping and source review (#49):** synchronization retains the last valid
+  content for notes whose type or fields need mapping while continuing compatible updates.
+  Settings can review mappings without replacing the deck. Conflicting shared sources are
+  presented for an explicit choice, with per-source content and the chosen source retained
+  across synchronizations. If the chosen source is retired, another choice is required;
+  changes made while a conflict is being reviewed invalidate the preview. When two words
+  with independent progress become identical, the user chooses which progress to keep;
+  the other word and its review history are archived without deletion.
+
 - **Link imported Anki decks (#48):** Settings previews matching imported words,
   their sources and study state before linking. Ambiguous sources require a choice;
   unidentified imported sources are kept unless explicitly selected. Confirming resets

@@ -14,6 +14,7 @@ type Props = {
   inspection: ImportInspection;
   language: Language;
   busy?: boolean;
+  reviewing?: boolean;
   error?: string | null;
   onCancel: () => void;
   onImport: (mapping: ImportMapping) => void | Promise<void>;
@@ -149,6 +150,7 @@ export default function MappingDialog({
   inspection,
   language,
   busy = false,
+  reviewing = false,
   error,
   onCancel,
   onImport,
@@ -306,7 +308,7 @@ export default function MappingDialog({
         <footer className="mapping-actions">
           <span className="muted small">
             {valid
-              ? t("Listo para importar.")
+              ? t(reviewing ? "Listo para guardar los mapeos." : "Listo para importar.")
               : t("Selecciona lectura y significado para continuar.")}
           </span>
           <div className="mapping-buttons">
@@ -319,7 +321,7 @@ export default function MappingDialog({
               disabled={!valid || busy}
               onClick={() => void onImport(mapping)}
             >
-              {busy ? t("Importando…") : t("Importar con este mapeo")}
+              {busy ? t(reviewing ? "Guardando…" : "Importando…") : t(reviewing ? "Guardar mapeos y sincronizar" : "Importar con este mapeo")}
             </button>
           </div>
         </footer>
