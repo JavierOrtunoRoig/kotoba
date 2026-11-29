@@ -12,6 +12,7 @@ import {
   type ImportInspection,
   type ImportMapping,
   type ImportProgress,
+  type AnkiConnectSelection,
   type Settings,
 } from "./api";
 import { applyAppearance } from "./appearance";
@@ -67,9 +68,10 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [pendingAnkiProfile, setPendingAnkiProfile] = useState<string | null>(null);
   const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
   const [ankiDeck, setAnkiDeck] = useState("");
-  const [savedAnki, setSavedAnki] = useState<{ profile: string; deck: string } | null>(null);
+  const [savedAnki, setSavedAnki] = useState<AnkiConnectSelection | null>(null);
   const [ankiInspection, setAnkiInspection] = useState(false);
   const [ankiMessage, setAnkiMessage] = useState("");
+  const [ankiLastResult, setAnkiLastResult] = useState<Awaited<ReturnType<typeof api.ankiLastResult>>>(null);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -81,7 +83,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
 
   useEffect(() => {
     api.ankiSelection().then(setSavedAnki).catch(() => undefined);
+    const refresh = () => { void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => { setConnection(null); }, [ankiLastResult?.time]);
 
   async function chooseAnkiProfile() {
     setCheckingConnection(true);
@@ -100,6 +108,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     } catch (error) {
       setAnkiProfile(null);
       setAnkiDecks([]);
+      setConnection(t("Último intento: conexión no disponible o sincronización pausada."));
       setAnkiMessage(String(error));
     } finally {
       setCheckingConnection(false);
@@ -149,6 +158,18 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function toggleAnkiDeck(deck: string, checked: boolean) {
+    if (!savedAnki) return;
+    const selected = savedAnki.decks ?? [savedAnki.deck];
+    setBusy(true);
+    try {
+      await api.setAnkiDecks(checked ? [...selected, deck] : selected.filter((name) => name !== deck));
+      setSavedAnki(await api.ankiSelection());
+      await onChanged();
+    } catch (error) { setAnkiMessage(String(error)); }
+    finally { setBusy(false); }
   }
 
   useEffect(() => {
@@ -309,7 +330,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       setAnkiMessage("");
       try {
         const summary = await api.importAnkiDeck(ankiProfile, ankiDeck, inspection, mapping);
-        setSavedAnki({ profile: ankiProfile, deck: ankiDeck });
+        setSavedAnki(await api.ankiSelection());
         const warnings = summary.warnings.flatMap((warning) => {
           if (warning === "Existing or ambiguous words were skipped. Linking them requires the replacement flow.") return [];
           if (warning === "Audio is not imported yet.") return [t("El audio aún no se importa.")];
@@ -480,7 +501,9 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <Toggle checked={settings.ankiconnect_enabled} onChange={(value) => { update("ankiconnect_enabled", value); setConnection(null); setAnkiProfile(null); setPendingAnkiProfile(null); setAnkiDecks([]); }} label={t("Activar AnkiConnect")} />
         </div>
         <div className="field">
-          <div role="status">{connection}</div>
+          <div role="status">{connection ?? (boot.settings.ankiconnect_enabled && ankiLastResult
+            ? (ankiLastResult.error ? t("Último intento: conexión no disponible o sincronización pausada.") : t("Último intento: conectado."))
+            : t("Estado de conexión desconocido."))}</div>
           <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
         {settings.ankiconnect_enabled && !boot.settings.ankiconnect_enabled && <p className="muted small">{t("Guarda los ajustes para conectar.")}</p>}
@@ -489,7 +512,13 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <button type="button" disabled={checkingConnection} onClick={() => void confirmAnkiProfile()}>{t("Confirmar")}</button>{" "}
           <button type="button" disabled={checkingConnection} onClick={() => setPendingAnkiProfile(null)}>{t("Cancelar")}</button>
         </div>}
-        {savedAnki && <p className="muted small">{t("Mazo guardado: {deck} · Perfil: {profile}", savedAnki)}</p>}
+        {savedAnki && <p className="muted small">{t("Mazo guardado: {deck} · Perfil: {profile}", { deck: savedAnki.deck, profile: savedAnki.profile })}</p>}
+        {savedAnki && (savedAnki.known_decks ?? savedAnki.decks ?? [savedAnki.deck]).map((deck) => <label key={deck} className="field">
+          <input type="checkbox" checked={(savedAnki.decks ?? [savedAnki.deck]).includes(deck)} disabled={busy || !boot.settings.ankiconnect_enabled} onChange={(event) => void toggleAnkiDeck(deck, event.currentTarget.checked)} /> {deck}
+        </label>)}
+        {ankiLastResult && <p role="status" className="muted small">
+          {new Date(ankiLastResult.time).toLocaleString(settings.language)}: {ankiLastResult.error ?? (ankiLastResult.summary && t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary))}
+        </p>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
         {ankiProfile && <div className="field">
           <label htmlFor="anki-deck">{t("Mazo y submazos")}</label>

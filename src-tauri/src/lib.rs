@@ -49,6 +49,40 @@ fn to_err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+const ANKI_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn next_anki_delay(elapsed: std::time::Duration) -> std::time::Duration {
+    ANKI_SYNC_INTERVAL.saturating_sub(elapsed)
+}
+
+fn anki_schedule_step(now: impl Fn() -> std::time::Duration, mut sync: impl FnMut(), mut sleep: impl FnMut(std::time::Duration)) {
+    let started = now();
+    sync();
+    sleep(next_anki_delay(now().saturating_sub(started)));
+}
+
+#[cfg(test)]
+mod anki_schedule_tests {
+    use super::*;
+    #[test]
+    fn interval_accounts_for_time_spent_synchronizing() {
+        assert_eq!(next_anki_delay(std::time::Duration::ZERO), std::time::Duration::from_secs(900));
+        assert_eq!(next_anki_delay(std::time::Duration::from_secs(20)), std::time::Duration::from_secs(880));
+        assert_eq!(next_anki_delay(std::time::Duration::from_secs(901)), std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn runs_immediately_and_at_fifteen_minute_intervals() {
+        use std::cell::{Cell, RefCell};
+        let clock = Cell::new(std::time::Duration::ZERO);
+        let calls = RefCell::new(Vec::new());
+        for _ in 0..3 {
+            anki_schedule_step(|| clock.get(), || calls.borrow_mut().push(clock.get()), |delay| clock.set(clock.get() + delay));
+        }
+        assert_eq!(*calls.borrow(), vec![std::time::Duration::ZERO, std::time::Duration::from_secs(900), std::time::Duration::from_secs(1800)]);
+    }
+}
+
 /// Alternates the direction relative to the last answer.
 fn alternate_direction(last: Option<&str>) -> &'static str {
     match last {
@@ -142,21 +176,67 @@ async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String
 
 #[tauri::command]
 async fn synchronize_ankiconnect(app: tauri::AppHandle) -> Result<ankideck::SyncSummary, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    tauri::async_runtime::spawn_blocking(move || sync_anki(&app, None)).await.map_err(to_err)?
+}
+
+#[tauri::command]
+async fn set_ankiconnect_decks(app: tauri::AppHandle, decks: Vec<String>) -> Result<ankideck::SyncSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || sync_anki(&app, Some(decks))).await.map_err(to_err)?
+}
+
+fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankideck::SyncSummary, String> {
+        sync_anki_with(&app.state::<AppState>(), decks, ankideck::fetch_selection)
+}
+
+fn sync_anki_with(state: &AppState, decks: Option<Vec<String>>, fetch: impl FnOnce(&ankideck::Selection) -> anyhow::Result<ankideck::Snapshot>) -> Result<ankideck::SyncSummary, String> {
         let _operation = AnkiOperation::begin(&state.anki_busy)?;
-        let selection = {
+        let original = {
             let conn = state.db.lock().map_err(to_err)?;
             if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable AnkiConnect first".into()); }
             ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
         };
-        let snapshot = ankideck::fetch(&selection.profile, &selection.deck).map_err(to_err)?;
+        let changing_selection = decks.is_some();
+        let mut selection = original.clone();
+        if let Some(decks) = decks {
+            if decks.iter().any(|deck| !original.known_decks().contains(deck)) { return Err("Import and map new decks before selecting them".into()); }
+            selection.known_decks = Some(original.known_decks());
+            selection.decks = Some(decks);
+        }
+        let snapshot = match fetch(&selection) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let message = to_err(error);
+                let mut conn = state.db.lock().map_err(to_err)?;
+                if changing_selection && message.starts_with("Cannot reach AnkiConnect") && db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled && serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? == serde_json::to_value(Some(&original)).map_err(to_err)? {
+                    let summary = ankideck::select_offline(&mut conn, &selection).map_err(to_err)?;
+                    save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "error": message}))?;
+                    return Ok(summary);
+                }
+                if db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled {
+                    save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "error": message}))?;
+                }
+                return Err(message);
+            }
+        };
         let mut conn = state.db.lock().map_err(to_err)?;
-        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? {
+        if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&original)).map_err(to_err)? {
             return Err("AnkiConnect settings changed during synchronization; try again".into());
         }
-        ankideck::synchronize(&mut conn, &selection, &snapshot).map_err(to_err)
-    }).await.map_err(to_err)?
+        let summary = ankideck::synchronize(&mut conn, &selection, &snapshot).map_err(to_err)?;
+        save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary}))?;
+        Ok(summary)
+}
+
+fn save_anki_result(conn: &rusqlite::Connection, result: serde_json::Value) -> Result<(), String> {
+    conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_last_result', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [result.to_string()]).map_err(to_err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn ankiconnect_last_result(state: State<AppState>) -> Result<Option<serde_json::Value>, String> {
+    let conn = state.db.lock().map_err(to_err)?;
+    let value: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |row| row.get(0)).optional().map_err(to_err)?;
+    value.map(|value| serde_json::from_str(&value).map_err(to_err)).transpose()
 }
 
 #[tauri::command]
@@ -763,6 +843,13 @@ pub fn run() {
 
             tray::setup(app.handle())?;
             scheduler::start(app.handle().clone());
+            let anki_app = app.handle().clone();
+            std::thread::spawn(move || {
+                let origin = std::time::Instant::now();
+                loop {
+                    anki_schedule_step(|| origin.elapsed(), || { let _ = sync_anki(&anki_app, None); }, std::thread::sleep);
+                }
+            });
 
             #[cfg(not(feature = "tauri-plugin-wdio-webdriver"))]
             if !has_items {
@@ -793,10 +880,12 @@ pub fn run() {
             get_settings,
             check_ankiconnect,
             ankiconnect_selection,
+            ankiconnect_last_result,
             ankiconnect_decks,
             inspect_ankiconnect,
             import_ankiconnect,
             synchronize_ankiconnect,
+            set_ankiconnect_decks,
             update_settings,
             get_stats,
             import_deck,
