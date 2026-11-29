@@ -273,7 +273,7 @@ To publish a version:
 
 ## Privacy
 
-- **No network**: the app makes no HTTP requests. There are no accounts, sync or telemetry.
+- **Local data**: there are no accounts, sync or telemetry. Update checks contact GitHub Releases.
 - **No third-party content**: the deck is neither downloaded nor included; only your file is imported.
 - **Everything erasable**: from Settings you can reset progress, delete the library or restore a
   backup. You can also delete `%APPDATA%\com.kotoba.app` by hand.
@@ -290,7 +290,8 @@ To publish a version:
 - [ ] Optional AnkiConnect sync.
 - [ ] More decks (Genki 2) and grammar/particle content.
 - [ ] Installer code signing.
-- [ ] Real fullscreen detection in games and presentations.
+- [ ] Verify fullscreen detection in a real game or presentation.
+- [ ] Verify autostart on a real Windows boot.
 
 ## Contributing
 
