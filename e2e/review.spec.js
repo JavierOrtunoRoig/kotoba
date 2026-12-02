@@ -17,16 +17,75 @@ describe('desktop review persistence', () => {
         window.__KOTOBA_E2E_DECK = selected;
       }, fixture);
       await $('.dropzone').click();
+      await $('[role="dialog"]').waitForExist({ timeout: 30000 });
+      const targets = await (await fetch(`http://127.0.0.1:${process.env.KOTOBA_E2E_DEBUG_PORT}/json`)).json();
+      const page = targets.find(target => target.type === 'page' && target.url.includes('index.html')) ?? targets.find(target => target.type === 'page');
+      assert.ok(page, 'WebView2 debugging target is available');
+      const socket = new WebSocket(page.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+      let sequence = 0;
+      const command = (method, params) => new Promise((resolve, reject) => {
+        const id = ++sequence;
+        const onMessage = event => {
+          const response = JSON.parse(event.data);
+          if (response.id !== id) return;
+          socket.removeEventListener('message', onMessage);
+          response.error ? reject(new Error(response.error.message)) : resolve(response.result);
+        };
+        socket.addEventListener('message', onMessage);
+        socket.send(JSON.stringify({ id, method, params }));
+      });
+      const key = async (name, code, modifiers = 0) => {
+        const params = { key: name, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers };
+        await command('Input.dispatchKeyEvent', { ...params, type: 'keyDown' });
+        await command('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
+      };
+      const focus = () => browser.execute(() => ({ label: document.activeElement.getAttribute('aria-label'), text: document.activeElement.textContent.trim(), inside: !!document.activeElement.closest('[role="dialog"]') }));
+      assert.equal((await focus()).label, 'Cancelar');
+      await key('Tab', 9);
+      assert.equal((await focus()).label, 'Lectura');
+      for (const label of ['Kanji', 'Significado', 'Glosa de kanji', 'Audio', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
+        await key('Tab', 9);
+        assert.deepEqual([(await focus()).label, (await focus()).inside], [label, true]);
+      }
+      await key('Tab', 9);
+      assert.equal((await focus()).text, 'Elegir carpeta…');
+      await key('Tab', 9);
+      assert.equal((await focus()).text, 'Cancelar');
+      await key('Tab', 9);
+      assert.equal((await focus()).text, 'Importar con este mapeo');
+      await key('Tab', 9);
+      assert.equal((await focus()).label, 'Cancelar');
+      await key('Tab', 9);
+      assert.equal((await focus()).label, 'Lectura');
+      await key('Tab', 9, 8);
+      assert.equal((await focus()).label, 'Cancelar');
+      await key('Tab', 9, 8);
+      assert.equal((await focus()).text, 'Importar con este mapeo');
+      await key('Tab', 9);
+      assert.equal((await focus()).label, 'Cancelar');
+      await key('Escape', 27);
+      await browser.waitUntil(async () => !(await $('[role="dialog"]').isExisting()));
+      assert.equal(await browser.execute(() => document.activeElement.classList.contains('dropzone')), true);
+      await $('.dropzone').click();
+      await $('[role="dialog"]').waitForExist({ timeout: 30000 });
       const confirm = await $('button*=Importar con este mapeo');
       await confirm.waitForEnabled({ timeout: 30000 });
-      for (const [label, value] of [['Lectura', '0'], ['Significado', '1'], ['Kanji', '']]) {
-        await browser.execute((name, choice) => {
-          const select = document.querySelector(`select[aria-label="${name}"]`);
-          select.value = choice;
-          select.dispatchEvent(new Event('change', { bubbles: true }));
-        }, label, value);
-      }
-      await confirm.click();
+      await key('Tab', 9);
+      await key('Home', 36);
+      await key('ArrowDown', 40);
+      await key('Tab', 9);
+      await key('Home', 36);
+      await key('Tab', 9);
+      await key('Home', 36);
+      await key('ArrowDown', 40);
+      await key('ArrowDown', 40);
+      assert.deepEqual(await browser.execute(() => ['Lectura', 'Kanji', 'Significado'].map(label => document.querySelector(`select[aria-label="${label}"]`).value)), ['0', '', '1']);
+      for (let i = 0; i < 20 && (await focus()).text !== 'Importar con este mapeo'; i++) await key('Tab', 9);
+      assert.equal((await focus()).text, 'Importar con este mapeo');
+      await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' });
+      await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      socket.close();
       const start = await $('button*=Empezar a repasar');
       await start.waitForDisplayed({ timeout: 30000 });
       await start.click();

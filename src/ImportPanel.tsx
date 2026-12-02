@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -21,6 +21,7 @@ type Props = {
 
 export default function ImportPanel({ language, onImported, onConnectAnki }: Props) {
   const t = useT(language);
+  const mappingTrigger = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,7 +122,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
             <button
               type="button"
               className="dropzone"
-              onClick={() => void pick()}
+              onClick={(event) => { mappingTrigger.current = event.currentTarget; void pick(); }}
               disabled={busy}
             >
               {busy ? (
@@ -180,7 +181,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
                 {!restoreError && <button
                   type="button"
                   className="ghost"
-                  onClick={() => void pick()}
+                  onClick={(event) => { mappingTrigger.current = event.currentTarget; void pick(); }}
                 >
                   <IconRefresh size={16} />
                   {t("Reintentar")}
@@ -291,6 +292,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
 
       {inspection && (
         <MappingDialog
+          returnFocus={mappingTrigger.current}
           inspection={inspection}
           language={language}
           busy={busy}

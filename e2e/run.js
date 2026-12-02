@@ -108,9 +108,17 @@ try {
       server.close((error) => error ? reject(error) : resolvePort(selected));
     });
   });
+  const debugPort = await new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const selected = server.address().port;
+      server.close((error) => error ? reject(error) : resolvePort(selected));
+    });
+  });
   const env = { ...process.env, CARGO_TARGET_DIR: target, KOTOBA_E2E_TARGET: target };
   await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
-  Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}` });
+  Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}`, KOTOBA_E2E_DEBUG_PORT: String(debugPort), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort} --remote-allow-origins=*` });
   for (const phase of ['anki-first', 'import', 'history', 'restore', 'anki', 'widget']) {
     console.log(`\nDesktop E2E phase: ${phase}`);
     const firstProfile = join(profile, phase === 'widget' ? 'widget' : phase === 'restore' ? 'restore' : 'first-run');
