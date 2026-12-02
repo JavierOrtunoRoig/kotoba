@@ -248,7 +248,9 @@ async fn review_ankiconnect_mappings(app: tauri::AppHandle, inspection: models::
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? { return Err("AnkiConnect settings changed; try again".into()); }
         let summary = ankideck::review_mappings(&mut conn, &selection, &snapshot, &inspection, &mapping).map_err(to_err)?;
-        save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary}))?;
+        if let Err(error) = save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary})) {
+            log::warn!("Could not save AnkiConnect sync result after committing the library: {error}");
+        }
         Ok(summary)
     }).await.map_err(to_err)?
 }
@@ -289,6 +291,18 @@ async fn set_ankiconnect_decks(app: tauri::AppHandle, decks: Vec<String>) -> Res
 fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankideck::SyncSummary, String> {
         let state = app.state::<AppState>();
         sync_anki_with(&state, decks, |selection| ankideck::fetch_selection_with_audio(selection, &active_media_dir(&state.media_dir)))
+}
+
+fn scheduled_anki_sync(app: &tauri::AppHandle) -> Result<(), String> {
+    sync_anki(app, None)?;
+    let _ = app.emit("library:changed", ());
+    Ok(())
+}
+
+#[cfg(feature = "tauri-plugin-wdio-webdriver")]
+#[tauri::command]
+async fn e2e_scheduled_anki_sync(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || scheduled_anki_sync(&app)).await.map_err(to_err)?
 }
 
 fn record_import_audio_pending(conn: &rusqlite::Connection, summary: &ImportSummary) -> Result<(), String> {
@@ -1202,7 +1216,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let origin = std::time::Instant::now();
                 loop {
-                    anki_schedule_step(|| origin.elapsed(), || { let _ = sync_anki(&anki_app, None); }, std::thread::sleep);
+                    anki_schedule_step(|| origin.elapsed(), || { let _ = scheduled_anki_sync(&anki_app); }, std::thread::sleep);
                 }
             });
 
@@ -1242,6 +1256,8 @@ pub fn run() {
             replace_ankiconnect_import,
             import_ankiconnect,
             synchronize_ankiconnect,
+            #[cfg(feature = "tauri-plugin-wdio-webdriver")]
+            e2e_scheduled_anki_sync,
             inspect_ankiconnect_mappings,
             review_ankiconnect_mappings,
             ankiconnect_conflicts,

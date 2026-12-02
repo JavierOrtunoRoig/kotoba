@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -25,6 +25,12 @@ export default function MainApp() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [view, setView] = useState<View>("practice");
   const [toast, setToast] = useState<string | null>(null);
+  const hasLibrary = useRef(false);
+
+  useEffect(() => {
+    if (boot && boot.item_count > 0) hasLibrary.current = true;
+    if (boot && boot.item_count === 0 && view === "settings") hasLibrary.current = false;
+  }, [boot?.item_count, view]);
 
   const language = boot?.settings.language ?? "es";
   const t = useT(language);
@@ -39,6 +45,11 @@ export default function MainApp() {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const unlisten = listen("library:changed", () => { void refresh(); });
+    return () => { void unlisten.then((fn) => fn()); };
   }, [refresh]);
 
   useEffect(() => {
@@ -122,7 +133,7 @@ export default function MainApp() {
     );
   }
 
-  if (boot.item_count === 0 && view !== "settings") {
+  if (boot.item_count === 0 && !hasLibrary.current && view !== "settings") {
     return (
       <ImportPanel
         language={boot.settings.language}

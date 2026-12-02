@@ -39,7 +39,7 @@ try {
       response.end('ok');
       return;
     }
-    if (request.url === '/conflict' || request.url === '/mapping' || request.url === '/collision') {
+    if (request.url === '/conflict' || request.url === '/mapping' || request.url === '/collision' || request.url === '/empty' || request.url === '/added') {
       ankiMode = request.url.slice(1);
       response.end('ok');
       return;
@@ -74,6 +74,16 @@ try {
         modelNamesAndIds: { Basic: 123 },
         retrieveMediaFile: mediaUnavailable ? false : Buffer.from('audio').toString('base64'),
       };
+      if (ankiMode === 'empty') {
+        results.findCards = [];
+        results.cardsInfo = [];
+        results.notesInfo = [];
+      }
+      if (ankiMode === 'added') {
+        results.findCards = [104];
+        results.cardsInfo = [{ cardId: 104, note: 204, deckName: 'Japanese' }];
+        results.notesInfo = [{ noteId: 204, modelName: 'Basic', tags: [], fields: { Front: { value: 'とり', order: 0 }, Back: { value: 'bird', order: 1 }, Audio: { value: '[sound:voice.mp3]', order: 2 } } }];
+      }
       if (ankiMode === 'conflict' || ankiMode === 'mapping' || ankiMode === 'collision') {
         results.findCards.push(103);
         results.cardsInfo.push({ cardId: 103, note: 203, deckName: 'Japanese::Lesson 1' });

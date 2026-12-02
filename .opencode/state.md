@@ -1,5 +1,9 @@
 # Project status
 
+- **Scheduled AnkiConnect refresh (#65):** successful automatic synchronizations refresh
+  sidebar availability and retry idle Practice. A displayed question, draft and feedback
+  remain intact until the user advances, even when its source is retired.
+
 - **First-run backup restore (#64):** an empty profile offers backup restore alongside
   import. The existing folder selection, replacement confirmation and validation are
   shared with Settings. On success the library is reloaded and Practice opens; cancelling

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({ next: vi.fn(), stats: vi.fn() }));
 vi.mock('./api', async (original) => ({ ...(await original()), api: { nextChallenge: mocks.next, getStats: mocks.stats } }));
 vi.mock('./audio', () => ({ playAudio: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 import PracticePanel from './PracticePanel';
 const settings = { language: 'es', audio_autoplay: false, new_per_day: 0, include_patterns: false };
 const stats = { new_available: 2, new_today: 0, new_per_day: 0, next_due_seconds: null };
