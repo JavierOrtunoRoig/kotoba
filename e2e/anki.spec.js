@@ -111,6 +111,7 @@ describe('AnkiConnect manual import', () => {
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
       await $('button=Sincronizar ahora').click();
       await browser.waitUntil(async () => (await $('body').getText()).includes('Sincroniz'), { timeout: 10000 });
+      await $('button=Sincronizar ahora').waitForEnabled({ timeout: 30000 });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/media-fail`, { method: 'POST' });
       await $('button=Sincronizar ahora').click();
       await browser.waitUntil(async () => (await $('body').getText()).includes('No se pudo recuperar el audio de 2 notas'), { timeout: 30000 });
