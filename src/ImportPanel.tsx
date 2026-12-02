@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { useT, type Language } from "./i18n";
 import MappingDialog from "./MappingDialog";
+import { restoreBackup } from "./restoreBackup";
 import { IconArrow, IconCheck, IconImport, IconRefresh } from "./Icons";
 
 type Props = {
@@ -23,6 +24,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [inspection, setInspection] = useState<ImportInspection | null>(null);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
@@ -36,8 +38,24 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
     };
   }, []);
 
+  async function restore() {
+    setError(null);
+    setRestoreError(false);
+    setBusy(true);
+    try {
+      const restored = await restoreBackup(t);
+      if (restored) await onImported();
+    } catch (caught) {
+      setRestoreError(true);
+      setError(String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function pick() {
     setError(null);
+    setRestoreError(false);
     try {
       const selected = import.meta.env.VITE_KOTOBA_E2E === "1"
         ? (window as Window & { __KOTOBA_E2E_DECK?: string }).__KOTOBA_E2E_DECK
@@ -148,6 +166,9 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
             </button>
 
             <div className="import-actions">
+              <button type="button" className="ghost" disabled={busy} onClick={() => void restore()}>
+                {t("Restaurar copia")}
+              </button>
               <button type="button" className="ghost" disabled={busy} onClick={onConnectAnki}>
                 {t("Conectar AnkiConnect")}
               </button>
@@ -156,14 +177,14 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
             {error && (
               <div className="import-error">
                 <p className="inline-error">{error}</p>
-                <button
+                {!restoreError && <button
                   type="button"
                   className="ghost"
                   onClick={() => void pick()}
                 >
                   <IconRefresh size={16} />
                   {t("Reintentar")}
-                </button>
+                </button>}
               </div>
             )}
 

@@ -1,5 +1,11 @@
 # Project status
 
+- **First-run backup restore (#64):** an empty profile offers backup restore alongside
+  import. The existing folder selection, replacement confirmation and validation are
+  shared with Settings. On success the library is reloaded and Practice opens; cancelling
+  or a failed restore leaves onboarding available. The Windows desktop test restores a
+  recorded review into a fresh profile and covers cancellation and an invalid folder.
+
 - **Practice availability (#63):** empty practice explains disabled or exhausted new-word allowances, links to Settings, and displays the next scheduled review. Availability is refreshed on retry and uses persisted settings and the same eligible-item counts as review selection.
 
 - **Widget review refresh (#62):** scheduled refreshes keep the current question,
