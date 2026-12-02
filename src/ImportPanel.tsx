@@ -25,6 +25,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
   const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
   const [inspection, setInspection] = useState<ImportInspection | null>(null);
@@ -41,6 +42,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
 
   async function restore() {
     setError(null);
+    setRetryError(null);
     setRestoreError(false);
     setBusy(true);
     try {
@@ -88,6 +90,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
     setError(null);
     try {
       const result = await api.importDeck(pendingPath, mapping);
+      setRetryError(null);
       setSummary(result);
       setInspection(null);
       setPendingPath(null);
@@ -122,7 +125,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
             <button
               type="button"
               className="dropzone"
-              onClick={(event) => { mappingTrigger.current = event.currentTarget; void pick(); }}
+              onClick={(event) => { mappingTrigger.current = event.currentTarget; setRetryError(null); void pick(); }}
               disabled={busy}
             >
               {busy ? (
@@ -175,13 +178,13 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
               </button>
             </div>
 
-            {error && (
+            {(error || retryError) && (
               <div className="import-error">
-                <p className="inline-error">{error}</p>
+                <p className="inline-error">{error || retryError}</p>
                 {!restoreError && <button
                   type="button"
                   className="ghost"
-                  onClick={(event) => { mappingTrigger.current = event.currentTarget; void pick(); }}
+                  onClick={(event) => { mappingTrigger.current = event.currentTarget; setRetryError(error || retryError); void pick(); }}
                 >
                   <IconRefresh size={16} />
                   {t("Reintentar")}
