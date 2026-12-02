@@ -8,6 +8,7 @@ import {
   type AnswerResult,
   type Challenge,
   type Settings,
+  type Stats,
 } from "./api";
 import { useT } from "./i18n";
 import { playAudio } from "./audio";
@@ -15,7 +16,7 @@ import { IconArrow, IconEye, IconRefresh, IconSound } from "./Icons";
 
 type Props = {
   settings: Settings;
-  nextDueSeconds: number | null;
+  onSettings: () => void;
   onRefresh: () => Promise<void> | void;
 };
 
@@ -23,10 +24,11 @@ type Status = "loading" | "ready" | "answered" | "empty";
 
 export default function PracticePanel({
   settings,
-  nextDueSeconds,
+  onSettings,
   onRefresh,
 }: Props) {
   const t = useT(settings.language);
+  const [emptyStats, setEmptyStats] = useState<Stats | null>(null);
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [answer, setAnswer] = useState("");
@@ -41,15 +43,20 @@ export default function PracticePanel({
   const load = useCallback(
     async (excludeId?: number) => {
       setStatus("loading");
+      setEmptyStats(null);
       setResult(null);
       setAnswer("");
       setError(null);
       setShowReading(false);
 
       try {
-        const next = await api.nextChallenge(excludeId);
+        let next = await api.nextChallenge(excludeId);
+        if (!next && excludeId !== undefined) {
+          next = await api.nextChallenge();
+        }
         if (!next) {
           setChallenge(null);
+          setEmptyStats(await api.getStats());
           setStatus("empty");
           return;
         }
@@ -68,7 +75,7 @@ export default function PracticePanel({
         setStatus("empty");
       }
     },
-    [settings.audio_autoplay],
+    [settings.audio_autoplay, settings.new_per_day, settings.include_patterns],
   );
 
   useEffect(() => {
@@ -144,6 +151,9 @@ export default function PracticePanel({
   }
 
   if (status === "empty" || !challenge) {
+    const nextDueSeconds = emptyStats?.next_due_seconds ?? null;
+    const disabled = !!emptyStats && emptyStats.new_available > 0 && emptyStats.new_per_day === 0;
+    const spent = !!emptyStats && emptyStats.new_available > 0 && emptyStats.new_per_day > 0 && emptyStats.new_today >= emptyStats.new_per_day;
     const nextDue =
       nextDueSeconds === null
         ? null
@@ -162,15 +172,21 @@ export default function PracticePanel({
           </h2>
           <p>
             {error ??
-              (nextDue
+              (disabled
+                ? t("Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.")
+                : spent
+                ? t("Has alcanzado el límite de palabras nuevas de hoy. Habrá más disponibles mañana.")
+                : nextDue
                 ? t("La próxima palabra vence en {interval}.", {
                     interval: nextDue,
                   })
-                : t(
-                    "Importa un mazo desde Ajustes o espera a que haya ítems disponibles.",
-                  ))}
+                : emptyStats && emptyStats.total_items > 0
+                ? t("No hay palabras disponibles con los ajustes actuales.")
+                : t("Importa un mazo desde Ajustes o espera a que haya ítems disponibles."))}
           </p>
+          {nextDue && (disabled || spent) && <p>{t("La próxima palabra vence en {interval}.", { interval: nextDue })}</p>}
           <div className="empty-actions">
+            {disabled && <button type="button" className="primary" onClick={onSettings}>{t("Ir a Ajustes")}</button>}
             <button type="button" className="ghost" onClick={() => void load()}>
               <IconRefresh size={16} />
               {t("Reintentar")}

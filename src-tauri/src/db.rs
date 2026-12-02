@@ -2100,6 +2100,23 @@ mod tests {
     }
 
     #[test]
+    fn practice_stats_match_selection_for_pattern_inclusion() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let pattern = insert_order_item(&conn, "pattern-availability", "L01", "words");
+        conn.execute("UPDATE items SET is_pattern = 1 WHERE id = ?1", [pattern]).unwrap();
+        for include in [false, true] {
+            let summary = stats(&conn, include, 30, 80, 0).unwrap();
+            assert_eq!(summary.new_available, if include { 1 } else { 0 });
+            assert!(next_item(&conn, 0, include, 0, 0).unwrap().is_none());
+            assert_eq!(next_item(&conn, 0, include, 1, 0).unwrap().is_some(), include);
+        }
+        mark_seen(&conn, pattern, now_ts() + 3600);
+        assert_eq!(stats(&conn, false, 30, 80, 0).unwrap().next_due_seconds, None);
+        assert!(stats(&conn, true, 30, 80, 0).unwrap().next_due_seconds.unwrap() > 0);
+    }
+
+    #[test]
     fn counts_due_reviews_and_new_words_separately() {
         let mut conn = Connection::open_in_memory().expect("db");
         migrate(&mut conn).expect("migrate");

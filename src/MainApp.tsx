@@ -195,7 +195,7 @@ export default function MainApp() {
         {view === "practice" && (
           <PracticePanel
             settings={boot.settings}
-            nextDueSeconds={boot.stats.next_due_seconds}
+            onSettings={() => setView("settings")}
             onRefresh={refresh}
           />
         )}

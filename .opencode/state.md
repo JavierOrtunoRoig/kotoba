@@ -1,5 +1,7 @@
 # Project status
 
+- **Practice availability (#63):** empty practice explains disabled or exhausted new-word allowances, links to Settings, and displays the next scheduled review. Availability is refreshed on retry and uses persisted settings and the same eligible-item counts as review selection.
+
 - **Widget review refresh (#62):** scheduled refreshes keep the current question,
   partial answer and feedback; an idle widget can load newly eligible words. A failed
   submission is visible and offers advance without resubmitting an uncertain review.
