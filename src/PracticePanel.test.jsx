@@ -38,3 +38,11 @@ it('rechecks when inclusion settings change', async () => {
   rerender(<PracticePanel settings={{ ...settings, include_patterns: true }} onRefresh={vi.fn()} onSettings={vi.fn()} />);
   expect(await screen.findByText(/Nuevas por día.*0/)).toBeTruthy();
 });
+
+it('clears stale actions when retry fails', async () => {
+  mocks.next.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('offline'));
+  render(<PracticePanel settings={settings} onRefresh={vi.fn()} onSettings={vi.fn()} />);
+  await screen.findByText(/Nuevas por día.*0/); fireEvent.click(screen.getByText('Reintentar'));
+  expect(await screen.findByText(/offline/)).toBeTruthy();
+  expect(screen.queryByText('Ir a Ajustes')).toBeNull();
+});

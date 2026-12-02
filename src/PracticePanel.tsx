@@ -50,7 +50,10 @@ export default function PracticePanel({
       setShowReading(false);
 
       try {
-        const next = await api.nextChallenge(excludeId);
+        let next = await api.nextChallenge(excludeId);
+        if (!next && excludeId !== undefined) {
+          next = await api.nextChallenge();
+        }
         if (!next) {
           setChallenge(null);
           setEmptyStats(await api.getStats());
