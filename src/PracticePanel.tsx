@@ -43,6 +43,7 @@ export default function PracticePanel({
   const load = useCallback(
     async (excludeId?: number) => {
       setStatus("loading");
+      setEmptyStats(null);
       setResult(null);
       setAnswer("");
       setError(null);
