@@ -1,5 +1,10 @@
 # Project status
 
+- **Recoverable backup restore (#61):** backups are validated and their media is staged
+  before activation. A failed replacement reopens the previous library, and an interrupted
+  replacement is rolled back at startup. Locked source audio can be retried in the same
+  session; supported older backups are migrated before activation.
+
 - **Release notes:** the release workflow authenticates GitHub CLI when adding the
   version's changelog and fails if the release update fails. Existing releases
   0.2.0 through 0.4.0 include their changelog entries.
