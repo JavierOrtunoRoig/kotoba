@@ -101,20 +101,22 @@ try {
   const env = { ...process.env, CARGO_TARGET_DIR: target, KOTOBA_E2E_TARGET: target };
   await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
   Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}` });
-  for (const phase of ['anki-first', 'import', 'history', 'anki']) {
+  for (const phase of ['anki-first', 'import', 'history', 'anki', 'widget']) {
     console.log(`\nDesktop E2E phase: ${phase}`);
-    const firstProfile = join(profile, 'first-run');
-    if (phase === 'anki-first') mkdirSync(firstProfile, { recursive: true });
-    const phaseEnv = phase === 'anki-first'
+    const firstProfile = join(profile, phase === 'widget' ? 'widget' : 'first-run');
+    if (phase === 'anki-first' || phase === 'widget') mkdirSync(firstProfile, { recursive: true });
+    const phaseEnv = phase === 'anki-first' || phase === 'widget'
       ? { ...env, APPDATA: firstProfile, LOCALAPPDATA: firstProfile, KOTOBA_E2E_PROFILE: firstProfile, WEBVIEW2_USER_DATA_FOLDER: join(firstProfile, 'webview') }
       : env;
     await run(['exec', '--', 'wdio', 'run', 'wdio.conf.js'], { ...phaseEnv, KOTOBA_E2E_PHASE: phase });
   }
 } catch (error) {
-  const logs = join(profile, 'logs');
-  if (existsSync(logs)) {
-    for (const file of readdirSync(logs, { withFileTypes: true })) {
-      if (file.isFile()) console.error(`\n--- ${file.name} ---\n${readFileSync(join(logs, file.name), 'utf8').slice(-16384)}`);
+  for (const phaseProfile of [profile, join(profile, 'first-run'), join(profile, 'widget')]) {
+    const logs = join(phaseProfile, 'logs');
+    if (existsSync(logs)) {
+      for (const file of readdirSync(logs, { withFileTypes: true })) {
+        if (file.isFile()) console.error(`\n--- ${join(logs, file.name)} ---\n${readFileSync(join(logs, file.name), 'utf8').slice(-16384)}`);
+      }
     }
   }
   throw error;

@@ -1,0 +1,4 @@
+﻿#separator:tab
+#columns:Reading	Meaning
+neko	cat
+inu	dog
