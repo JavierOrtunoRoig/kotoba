@@ -62,6 +62,11 @@ describe('desktop review persistence', () => {
       assert.match(await row.getText(), /ねこ/);
       assert.match(await row.getText(), /cat/);
       assert.match(await row.getText(), /Acierto/);
+      const backup = await browser.executeAsync(async (destination, done) => {
+        try { done(await window.__TAURI__.core.invoke('export_backup', { destination })); }
+        catch (error) { done({ error: String(error) }); }
+      }, process.env.KOTOBA_E2E_PROFILE);
+      assert.equal(typeof backup, 'string', JSON.stringify(backup));
       await assertHidden();
     }
   });

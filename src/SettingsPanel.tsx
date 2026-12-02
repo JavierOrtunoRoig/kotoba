@@ -21,6 +21,7 @@ import {
 import { applyAppearance } from "./appearance";
 import { LANGUAGES, useT } from "./i18n";
 import MappingDialog from "./MappingDialog";
+import { restoreBackup as restoreBackupFromFolder } from "./restoreBackup";
 import { findUpdate, installUpdate } from "./updates";
 import {
   IconArchive,
@@ -444,19 +445,10 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   }
 
   async function restoreBackup() {
-    const selected = await open({ directory: true, multiple: false });
-    if (!selected || Array.isArray(selected)) return;
-    if (
-      !window.confirm(
-        t("Se reemplazarán las palabras, el audio y el progreso actuales. ¿Continuar?"),
-      )
-    ) {
-      return;
-    }
-
     setBusy(true);
     try {
-      const restored = await api.restoreBackup(selected);
+      const restored = await restoreBackupFromFolder(t);
+      if (!restored) return;
       setSettings(restored);
       onToast(t("Copia restaurada"));
       await onChanged();
