@@ -183,7 +183,7 @@ async fn replace_ankiconnect_import(app: tauri::AppHandle, profile: String, deck
             if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
         }
         let mut snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
-        ankideck::fetch_import_audio(&mut snapshot, &profile, &deck, &inspection, &mapping, &state.media_dir).map_err(to_err)?;
+        ankideck::fetch_import_audio(&mut snapshot, &profile, &deck, &inspection, &mapping, &active_media_dir(&state.media_dir)).map_err(to_err)?;
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
         let summary = ankideck::replace_imported(&mut conn, &profile, &deck, &snapshot, &inspection, &mapping, &expected, &choices).map_err(to_err)?;
@@ -202,7 +202,7 @@ async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String
             if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("Enable and save AnkiConnect first".into()); }
         }
         let mut snapshot = ankideck::fetch(&profile, &deck).map_err(to_err)?;
-        ankideck::fetch_import_audio(&mut snapshot, &profile, &deck, &inspection, &mapping, &state.media_dir).map_err(to_err)?;
+        ankideck::fetch_import_audio(&mut snapshot, &profile, &deck, &inspection, &mapping, &active_media_dir(&state.media_dir)).map_err(to_err)?;
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled { return Err("AnkiConnect was disabled".into()); }
         let summary = ankideck::import(&mut conn, &profile, &deck, &snapshot, &inspection, &mapping).map_err(to_err)?;
@@ -244,7 +244,7 @@ async fn review_ankiconnect_mappings(app: tauri::AppHandle, inspection: models::
             ankideck::load_selection(&conn).map_err(to_err)?.ok_or("No connected deck")?
         };
         let mut snapshot = ankideck::fetch_selection(&selection).map_err(to_err)?;
-        ankideck::fetch_import_audio(&mut snapshot, &selection.profile, &selection.deck, &inspection, &mapping, &state.media_dir).map_err(to_err)?;
+        ankideck::fetch_import_audio(&mut snapshot, &selection.profile, &selection.deck, &inspection, &mapping, &active_media_dir(&state.media_dir)).map_err(to_err)?;
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? { return Err("AnkiConnect settings changed; try again".into()); }
         let summary = ankideck::review_mappings(&mut conn, &selection, &snapshot, &inspection, &mapping).map_err(to_err)?;
@@ -288,7 +288,7 @@ async fn set_ankiconnect_decks(app: tauri::AppHandle, decks: Vec<String>) -> Res
 
 fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankideck::SyncSummary, String> {
         let state = app.state::<AppState>();
-        sync_anki_with(&state, decks, |selection| ankideck::fetch_selection_with_audio(selection, &state.media_dir))
+        sync_anki_with(&state, decks, |selection| ankideck::fetch_selection_with_audio(selection, &active_media_dir(&state.media_dir)))
 }
 
 fn record_import_audio_pending(conn: &rusqlite::Connection, summary: &ImportSummary) -> Result<(), String> {
@@ -439,12 +439,12 @@ fn import_deck(
     let summary = import::import_file(
         &path,
         &mut conn,
-        &state.media_dir,
+        &active_media_dir(&state.media_dir),
         &mut progress,
         mapping.as_ref(),
     )
     .map_err(to_err)?;
-    let _ = db::cleanup_media(&conn, &state.media_dir);
+    let _ = db::cleanup_media(&conn, &active_media_dir(&state.media_dir));
     log::info!(
         "importación completada: {} notas, {} ítems, {} audios",
         summary.notes,
@@ -619,10 +619,8 @@ fn get_audio(state: State<AppState>, item_id: i64) -> Result<Option<Vec<u8>>, St
         )
         .optional()
         .map_err(to_err)?;
-    drop(conn);
-
     if let Some(file) = audio_file.filter(|value| !value.is_empty()) {
-        let path = state.media_dir.join(file);
+        let path = active_media_dir(&state.media_dir).join(file);
         if path.exists() {
             return std::fs::read(path).map(Some).map_err(to_err);
         }
@@ -650,7 +648,7 @@ fn clear_library(state: State<AppState>) -> Result<(), String> {
     let mut conn = state.db.lock().map_err(to_err)?;
     db::clear_library(&mut conn).map_err(to_err)?;
     state.challenges.lock().map_err(to_err)?.clear();
-    let _ = db::cleanup_media(&conn, &state.media_dir);
+    let _ = db::cleanup_media(&conn, &active_media_dir(&state.media_dir));
     Ok(())
 }
 
@@ -668,8 +666,8 @@ fn export_backup(state: State<AppState>, destination: String) -> Result<String, 
 
     let conn = state.db.lock().map_err(to_err)?;
     let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    std::fs::copy(&state.db_path, folder.join("kotoba.sqlite3")).map_err(to_err)?;
-    copy_media(&state.media_dir, &folder.join("media")).map_err(to_err)?;
+    std::fs::copy(active_database_path(&state.db_path), folder.join("kotoba.sqlite3")).map_err(to_err)?;
+    copy_media(&active_media_dir(&state.media_dir), &folder.join("media")).map_err(to_err)?;
 
     Ok(folder.to_string_lossy().to_string())
 }
@@ -682,10 +680,289 @@ fn copy_media(source: &std::path::Path, target: &std::path::Path) -> std::io::Re
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), target.join(entry.file_name()))?;
+            std::fs::copy(entry.path(), target.join(entry.file_name())).map_err(|error| {
+                std::io::Error::new(error.kind(), format!("{}: {error}", entry.path().display()))
+            })?;
         }
     }
     Ok(())
+}
+
+// During an incomplete rollback, the preceding library can still be used in place.
+fn previous_database_path(db_path: &std::path::Path) -> PathBuf {
+    let saved = db_path.parent().unwrap().join(".restore-recovery/kotoba.sqlite3");
+    if saved.is_file() { saved } else { db_path.to_path_buf() }
+}
+
+fn active_database_path(db_path: &std::path::Path) -> PathBuf {
+    let data_dir = db_path.parent().unwrap();
+    if data_dir.join(".restore-session-active").is_dir() && !data_dir.join(".restore-completed").exists() {
+        data_dir.join(".restore-session.sqlite3")
+    } else {
+        previous_database_path(db_path)
+    }
+}
+
+fn active_media_dir(media_dir: &std::path::Path) -> PathBuf {
+    let saved = media_dir.parent().unwrap().join(".restore-recovery/media");
+    if saved.is_dir() { saved } else { media_dir.to_path_buf() }
+}
+
+fn reopen_previous_library(conn: &mut rusqlite::Connection, db_path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let path = previous_database_path(db_path);
+    anyhow::ensure!(path.is_file(), "previous database is missing: {}", path.display());
+    let previous = db::open(&path).context("reopening the previous library")?;
+    db::count_items(&previous).context("validating the previous library")?;
+    // Until the marker is gone the snapshot remains authoritative. Do not
+    // switch connections if removing it fails.
+    let marker = db_path.parent().unwrap().join(".restore-session-active");
+    match std::fs::remove_dir(marker) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    *conn = previous;
+    Ok(())
+}
+
+// Keep a durable, independent connection while the database files are switched.
+// If even reopening the old file fails, the session can keep recording reviews here.
+fn prepare_restore_session(conn: &mut rusqlite::Connection, data_dir: &std::path::Path) -> anyhow::Result<()> {
+    let snapshot = data_dir.join(".restore-session.sqlite3");
+    if snapshot.exists() { std::fs::remove_file(&snapshot)?; }
+    remove_sqlite_sidecars(&snapshot)?;
+    checkpoint(conn)?;
+    conn.execute("VACUUM INTO ?1", [snapshot.to_string_lossy().as_ref()])?;
+    let fallback = db::open(&snapshot)?;
+    // The marker must exist before this connection can become visible: if
+    // marking fails, the original connection remains untouched.
+    mark_restore_session_active(data_dir)?;
+    drop(std::mem::replace(conn, fallback));
+    Ok(())
+}
+
+fn cleanup_restore_session(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    match std::fs::remove_dir(data_dir.join(".restore-session-active")) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    for path in [data_dir.join(".restore-session.sqlite3")] {
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    remove_sqlite_sidecars(&data_dir.join(".restore-session.sqlite3"))?;
+    Ok(())
+}
+
+fn mark_restore_session_active(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    std::fs::create_dir(data_dir.join(".restore-session-active"))?;
+    Ok(())
+}
+
+// A flagged snapshot is the authoritative library, including reviews performed
+// after a failed rollback. Copy it back before finishing the pending rollback.
+fn sync_restore_session(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    if !data_dir.join(".restore-session-active").is_dir() { return Ok(()); }
+    let snapshot = data_dir.join(".restore-session.sqlite3");
+    anyhow::ensure!(snapshot.is_file(), "restore session database is missing");
+    let session = db::open(&snapshot)?;
+    checkpoint(&session)?;
+    drop(session);
+    let target = previous_database_path(&data_dir.join("kotoba.sqlite3"));
+    anyhow::ensure!(target.is_file(), "previous database is missing: {}", target.display());
+    remove_sqlite_sidecars(&target)?;
+    std::fs::copy(&snapshot, &target).context("saving reviews from the recovery session")?;
+    Ok(())
+}
+
+// An existing recovery directory means activation did not commit. The old files are
+// moved back one at a time; the procedure is safe to repeat after another interruption.
+fn recover_restore(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    // A committed marker wins over the session marker. The new library was
+    // already activated; the session is just an obsolete safety copy.
+    if data_dir.join(".restore-completed").exists() {
+        return Ok(());
+    }
+    sync_restore_session(data_dir)?;
+    let recovery = data_dir.join(".restore-recovery");
+    if !recovery.exists() {
+        return Ok(());
+    }
+    let old_db = recovery.join("kotoba.sqlite3");
+    let live_db = data_dir.join("kotoba.sqlite3");
+    if old_db.exists() {
+        // The recovered library may have accepted reviews before a previous
+        // recovery attempt was interrupted. Include its WAL before moving it.
+        let saved = db::open(&old_db).context("opening the saved database")?;
+        checkpoint(&saved).context("saving recovered reviews")?;
+        drop(saved);
+        remove_sqlite_sidecars(&old_db)?;
+        remove_sqlite_sidecars(&live_db)?;
+        if live_db.exists() {
+            std::fs::remove_file(&live_db).context("removing the interrupted database")?;
+        }
+        std::fs::rename(&old_db, &live_db).context("recovering the previous database")?;
+    }
+    let old_media = recovery.join("media");
+    let live_media = data_dir.join("media");
+    if old_media.exists() {
+        if live_media.exists() {
+            std::fs::remove_dir_all(&live_media).context("removing interrupted media")?;
+        }
+        std::fs::rename(&old_media, &live_media).context("recovering previous media")?;
+    }
+    std::fs::remove_dir(&recovery).context("removing the recovery marker")?;
+    Ok(())
+}
+
+fn remove_sqlite_sidecars(path: &std::path::Path) -> anyhow::Result<()> {
+    for suffix in ["sqlite3-wal", "sqlite3-shm"] {
+        let sidecar = path.with_extension(suffix);
+        match std::fs::remove_file(&sidecar) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn checkpoint(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+    let (busy, _, _): (i64, i64, i64) = conn.query_row(
+        "PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    anyhow::ensure!(busy == 0, "database is busy and cannot be checkpointed");
+    Ok(())
+}
+
+fn restore_library(
+    source: &std::path::Path,
+    db_path: &std::path::Path,
+    media_dir: &std::path::Path,
+    conn: &mut rusqlite::Connection,
+) -> Result<Settings, String> {
+    restore_library_inner(source, db_path, media_dir, conn, || Ok(()))
+        .map_err(|error| format!("No se pudo restaurar la copia: {error:#}. Cierra las aplicaciones que puedan estar usando esos archivos y vuelve a intentarlo."))
+}
+
+fn restore_library_inner(
+    source: &std::path::Path,
+    db_path: &std::path::Path,
+    media_dir: &std::path::Path,
+    conn: &mut rusqlite::Connection,
+    after_replacement: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<Settings> {
+    use anyhow::Context;
+    let data_dir = db_path.parent().context("missing data directory")?;
+    if data_dir.join(".restore-recovery").exists() || data_dir.join(".restore-session-active").is_dir() {
+        let already_active = data_dir.join(".restore-session-active").is_dir();
+        if !already_active {
+            prepare_restore_session(conn, data_dir).context("saving a recovery session")?;
+        }
+        if let Err(error) = recover_restore(data_dir) {
+            return Err(error.context("the previous library is usable, but its files are still locked"));
+        }
+        // Keep the durable session open if reopening the previous file still fails.
+        if let Err(error) = reopen_previous_library(conn, db_path) {
+            return Err(error);
+        }
+        cleanup_restore_session(data_dir)?;
+    }
+    let backup_db = source.join("kotoba.sqlite3");
+    anyhow::ensure!(backup_db.is_file(), "la carpeta no contiene kotoba.sqlite3");
+    anyhow::ensure!(std::fs::canonicalize(&backup_db)? != std::fs::canonicalize(db_path)?,
+        "no se puede restaurar la base de datos activa");
+    let stage = tempfile::Builder::new().prefix(".restore-stage-").tempdir_in(data_dir)?;
+    let staged_db = stage.path().join("kotoba.sqlite3");
+    std::fs::copy(&backup_db, &staged_db).context("reading the backup database")?;
+    {
+        let test = rusqlite::Connection::open_with_flags(&staged_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .context("opening the backup database")?;
+        let integrity: String = test.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        anyhow::ensure!(integrity == "ok", "backup database failed integrity check: {integrity}");
+        test.query_row("SELECT COUNT(*) FROM items", [], |_| Ok(()))
+            .context("the backup database has no valid items table")?;
+    }
+    {
+        let staged = db::open(&staged_db).context("migrating the backup database")?;
+        db::count_items(&staged).context("validating the backup library")?;
+        db::load_settings(&staged).context("validating backup settings")?;
+        checkpoint(&staged)?;
+    }
+    remove_sqlite_sidecars(&staged_db)?;
+    let backup_media = source.join("media");
+    let staged_media = stage.path().join("media");
+    // Backups predating media exports leave the existing media untouched.
+    let media_source = match std::fs::metadata(&backup_media) {
+        Ok(metadata) if metadata.is_dir() => &backup_media,
+        Ok(_) => anyhow::bail!("backup media is not a directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => media_dir,
+        Err(error) => return Err(error).context("accessing backup audio"),
+    };
+    copy_media(media_source, &staged_media).context("reading backup audio")?;
+    // Always retain a media directory in the recovery journal, even if it was
+    // removed externally while the application was running.
+    std::fs::create_dir_all(media_dir).context("preparing the current media directory")?;
+
+    let completed = data_dir.join(".restore-completed");
+    if completed.exists() {
+        std::fs::remove_dir_all(&completed).context("cleaning up a previous restore")?;
+    }
+    anyhow::ensure!(!data_dir.join(".restore-recovery").exists(),
+        "a previous restore requires recovery; restart the application");
+    prepare_restore_session(conn, data_dir).context("saving the current library")?;
+
+    let activation = (|| -> anyhow::Result<(rusqlite::Connection, Settings)> {
+        remove_sqlite_sidecars(db_path)?;
+        let recovery = data_dir.join(".restore-recovery");
+        std::fs::create_dir(&recovery)?;
+        std::fs::rename(db_path, recovery.join("kotoba.sqlite3"))?;
+        if media_dir.exists() {
+            std::fs::rename(media_dir, recovery.join("media"))?;
+        }
+        std::fs::rename(&staged_db, db_path)?;
+        std::fs::rename(&staged_media, media_dir)?;
+        after_replacement()?;
+        let new_conn = db::open(db_path)?;
+        db::count_items(&new_conn)?;
+        let settings = db::load_settings(&new_conn)?;
+        // Renaming the marker commits the pair before its old files are discarded.
+        std::fs::rename(&recovery, &completed)?;
+        Ok((new_conn, settings))
+    })();
+    match activation {
+        Ok((new_conn, settings)) => {
+            *conn = new_conn;
+            match cleanup_restore_session(data_dir) {
+                Ok(()) => {
+                    if let Err(error) = std::fs::remove_dir_all(&completed) {
+                        log::warn!("could not remove previous library after restore: {error}");
+                    }
+                }
+                Err(error) => log::warn!("could not remove the restore session: {error}"),
+            }
+            Ok(settings)
+        }
+        Err(error) => {
+            if let Err(recovery_error) = recover_restore(data_dir) {
+                return Err(error.context(format!("the previous library remains usable in a recovery session; recovery is incomplete: {recovery_error:#}")));
+            }
+            if let Err(reopen_error) = reopen_previous_library(conn, db_path) {
+                return Err(error.context(format!("the previous library remains usable in a recovery session; reopening its files failed: {reopen_error:#}")));
+            }
+            if let Err(cleanup_error) = cleanup_restore_session(data_dir) {
+                log::warn!("could not remove the restore session: {cleanup_error}");
+            }
+            Err(error.context("activating the backup; the previous library was recovered"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -695,50 +972,10 @@ fn restore_backup(
     source: String,
 ) -> Result<Settings, String> {
     let source = PathBuf::from(source);
-    let backup_db = source.join("kotoba.sqlite3");
-    if !backup_db.is_file() {
-        return Err("La carpeta no contiene kotoba.sqlite3".to_string());
-    }
-
-    let source_db = std::fs::canonicalize(&backup_db).map_err(to_err)?;
-    let live_db = std::fs::canonicalize(&state.db_path).map_err(to_err)?;
-    if source_db == live_db {
-        return Err("No se puede restaurar la base de datos activa".to_string());
-    }
-    log::info!("restaurando copia desde {}", source.display());
-
-    {
-        let test = rusqlite::Connection::open_with_flags(
-            &backup_db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(to_err)?;
-        test.query_row("SELECT COUNT(*) FROM items", [], |_| Ok(()))
-            .map_err(|_| "La base de la copia no es válida".to_string())?;
-    }
-
-    let backup_media = source.join("media");
+    let _operation = AnkiOperation::begin(&state.anki_busy)?;
     let mut conn = state.db.lock().map_err(to_err)?;
+    let settings = restore_library(&source, &state.db_path, &state.media_dir, &mut conn)?;
     state.challenges.lock().map_err(to_err)?.clear();
-
-    // Close the live database before replacing the file.
-    let placeholder = rusqlite::Connection::open_in_memory().map_err(to_err)?;
-    let old = std::mem::replace(&mut *conn, placeholder);
-    drop(old);
-
-    std::fs::copy(&backup_db, &state.db_path).map_err(to_err)?;
-    let _ = std::fs::remove_file(state.db_path.with_extension("sqlite3-wal"));
-    let _ = std::fs::remove_file(state.db_path.with_extension("sqlite3-shm"));
-
-    if backup_media.is_dir() {
-        let _ = std::fs::remove_dir_all(&state.media_dir);
-        std::fs::create_dir_all(&state.media_dir).map_err(to_err)?;
-        copy_media(&backup_media, &state.media_dir).map_err(to_err)?;
-    }
-
-    let new_conn = db::open(&state.db_path).map_err(to_err)?;
-    let settings = db::load_settings(&new_conn).map_err(to_err)?;
-    *conn = new_conn;
     drop(conn);
 
     shell::close_popup(&app);
@@ -927,6 +1164,8 @@ pub fn run() {
             #[cfg(not(feature = "tauri-plugin-wdio-webdriver"))]
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            recover_restore(&data_dir)?;
+            cleanup_restore_session(&data_dir)?;
             let media_dir = data_dir.join("media");
             std::fs::create_dir_all(&media_dir)?;
 
@@ -1112,6 +1351,245 @@ mod tests {
     #[test]
     fn csv_escape_doubles_inner_quotes() {
         assert_eq!(csv_escape("decir \"hola\""), "\"decir \"\"hola\"\"\"");
+    }
+
+    fn library_fixture(dir: &std::path::Path, word: &str, limit: i64, audio: &[u8]) -> rusqlite::Connection {
+        fs::create_dir_all(dir.join("media")).unwrap();
+        let conn = db::open(&dir.join("kotoba.sqlite3")).unwrap();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at, audio_file) VALUES (?1, ?1, ?1, ?1, ?1, 0, 'audio.mp3')", [word]).unwrap();
+        conn.execute("INSERT INTO review_log (item_id, shown_at, answered_at, result, direction) VALUES (1, ?1, ?1, 1, 'jp_to_es')", [limit]).unwrap();
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.new_per_day = limit;
+        db::save_settings(&conn, &settings).unwrap();
+        fs::write(dir.join("media/audio.mp3"), audio).unwrap();
+        conn
+    }
+
+    fn assert_library(conn: &rusqlite::Connection, dir: &std::path::Path, word: &str, limit: i64, audio: &[u8]) {
+        assert_eq!(conn.query_row("SELECT reading FROM items", [], |row| row.get::<_, String>(0)).unwrap(), word);
+        assert_eq!(conn.query_row("SELECT answered_at FROM review_log", [], |row| row.get::<_, i64>(0)).unwrap(), limit);
+        assert_eq!(db::load_settings(conn).unwrap().new_per_day, limit);
+        assert_eq!(fs::read(dir.join("media/audio.mp3")).unwrap(), audio);
+    }
+
+    #[test]
+    fn restore_recovers_after_activation_failure_and_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        let result = restore_library_inner(&backup, &db_path, &media, &mut conn, || anyhow::bail!("activation failure"));
+        assert!(result.is_err());
+        assert_library(&conn, &live, "live", 7, b"live");
+        restore_library(&backup, &db_path, &media, &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+    }
+
+    #[test]
+    fn interrupted_activation_recovers_library_on_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = restore_library_inner(&backup, &db_path, &media, &mut conn, || panic!("interrupted"));
+        }));
+        drop(conn);
+        recover_restore(&live).unwrap();
+        cleanup_restore_session(&live).unwrap();
+        let conn = db::open(&db_path).unwrap();
+        assert_library(&conn, &live, "live", 7, b"live");
+        recover_restore(&live).unwrap();
+    }
+
+    #[test]
+    fn older_backup_without_media_keeps_available_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        fs::remove_dir_all(backup.join("media")).unwrap();
+        restore_library(&backup, &live.join("kotoba.sqlite3"), &live.join("media"), &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"live");
+    }
+
+    #[test]
+    fn restores_and_migrates_an_older_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        let old = library_fixture(&backup, "backup", 0, b"backup");
+        old.execute_batch("ALTER TABLE srs_state DROP COLUMN max_interval_minutes; PRAGMA user_version = 4;").unwrap();
+        drop(old);
+        restore_library(&backup, &live.join("kotoba.sqlite3"), &live.join("media"), &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+        assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 5);
+    }
+
+    #[test]
+    fn committed_restore_takes_precedence_over_a_stale_session_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let old = dir.path().join("old");
+        let conn = library_fixture(&live, "backup", 0, b"backup");
+        let previous = library_fixture(&old, "live", 7, b"live");
+        drop(previous);
+        fs::copy(old.join("kotoba.sqlite3"), live.join(".restore-session.sqlite3")).unwrap();
+        fs::create_dir(live.join(".restore-session-active")).unwrap();
+        fs::create_dir(live.join(".restore-completed")).unwrap();
+        let db_path = live.join("kotoba.sqlite3");
+        assert_eq!(active_database_path(&db_path), db_path);
+        drop(conn);
+        recover_restore(&live).unwrap();
+        cleanup_restore_session(&live).unwrap();
+        let conn = db::open(&db_path).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+    }
+
+    #[test]
+    fn failure_to_mark_recovery_session_keeps_live_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        fs::write(live.join(".restore-session-active"), b"blocked").unwrap();
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        assert!(restore_library(&backup, &db_path, &media, &mut conn).is_err());
+        assert_library(&conn, &live, "live", 7, b"live");
+        assert_eq!(active_database_path(&db_path), db_path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_previous_database_uses_durable_recovery_session() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        let mut locked = None;
+        let result = restore_library_inner(&backup, &db_path, &media, &mut conn, || {
+            locked = Some(fs::OpenOptions::new().read(true).share_mode(0)
+                .open(live.join(".restore-recovery/kotoba.sqlite3"))?);
+            anyhow::bail!("activation failure")
+        });
+        assert!(result.is_err());
+        assert!(live.join(".restore-session-active").is_dir());
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 7);
+        assert_eq!(fs::read(active_media_dir(&media).join("audio.mp3")).unwrap(), b"live");
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.new_per_day = 9;
+        db::save_settings(&conn, &settings).unwrap();
+        assert!(restore_library(&backup, &db_path, &media, &mut conn).is_err());
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 9);
+        drop(locked);
+        // Simulate exit before retry: startup must retain the change made while
+        // the original database was locked.
+        drop(conn);
+        recover_restore(&live).unwrap();
+        cleanup_restore_session(&live).unwrap();
+        let mut conn = db::open(&db_path).unwrap();
+        assert_eq!(conn.query_row("SELECT reading FROM items", [], |row| row.get::<_, String>(0)).unwrap(), "live");
+        assert_eq!(conn.query_row("SELECT answered_at FROM review_log", [], |row| row.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(fs::read(media.join("audio.mp3")).unwrap(), b"live");
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 9);
+        restore_library(&backup, &db_path, &media, &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_session_can_retry_without_restart() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        let mut locked = None;
+        assert!(restore_library_inner(&backup, &db_path, &media, &mut conn, || {
+            locked = Some(fs::OpenOptions::new().read(true).share_mode(0)
+                .open(live.join(".restore-recovery/kotoba.sqlite3"))?);
+            anyhow::bail!("activation failure")
+        }).is_err());
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.new_per_day = 9;
+        db::save_settings(&conn, &settings).unwrap();
+        drop(locked);
+        // Recovery completes first; the missing source then leaves the recovered
+        // library available in the very same connection.
+        assert!(restore_library(&dir.path().join("missing"), &db_path, &media, &mut conn).is_err());
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 9);
+        assert_eq!(fs::read(media.join("audio.mp3")).unwrap(), b"live");
+        restore_library(&backup, &db_path, &media, &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_replacement_during_rollback_keeps_previous_library_usable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let db_path = live.join("kotoba.sqlite3");
+        let media = live.join("media");
+        let mut locked = None;
+        let result = restore_library_inner(&backup, &db_path, &media, &mut conn, || {
+            locked = Some(fs::OpenOptions::new().read(true).share_mode(0).open(media.join("audio.mp3"))?);
+            anyhow::bail!("activation failure")
+        });
+        assert!(result.is_err());
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 7);
+        assert_eq!(fs::read(active_media_dir(&media).join("audio.mp3")).unwrap(), b"live");
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.new_per_day = 9;
+        db::save_settings(&conn, &settings).unwrap();
+        assert!(restore_library(&backup, &db_path, &media, &mut conn).is_err());
+        assert_eq!(db::load_settings(&conn).unwrap().new_per_day, 9);
+        drop(locked);
+        restore_library(&backup, &db_path, &media, &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_backup_audio_preserves_live_library_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        let backup = dir.path().join("backup");
+        let db_path = live.join("kotoba.sqlite3");
+        let mut conn = library_fixture(&live, "live", 7, b"live");
+        drop(library_fixture(&backup, "backup", 0, b"backup"));
+        let locked = fs::OpenOptions::new().read(true).share_mode(0)
+            .open(backup.join("media/audio.mp3")).unwrap();
+
+        let error = restore_library(&backup, &db_path, &live.join("media"), &mut conn).unwrap_err();
+        assert!(error.contains("audio.mp3"));
+        assert!(error.contains("vuelve a intentarlo"));
+        assert_library(&conn, &live, "live", 7, b"live");
+        drop(locked);
+        restore_library(&backup, &db_path, &live.join("media"), &mut conn).unwrap();
+        assert_library(&conn, &live, "backup", 0, b"backup");
     }
 
     #[test]
