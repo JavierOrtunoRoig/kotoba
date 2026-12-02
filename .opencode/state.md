@@ -1,5 +1,11 @@
 # Project status
 
+- **Widget review refresh (#62):** scheduled refreshes keep the current question,
+  partial answer and feedback; an idle widget can load newly eligible words. A failed
+  submission is visible and offers advance without resubmitting an uncertain review.
+  Automated interface tests cover refresh, advance, failures and popup behavior.
+  The manual Windows scheduler/widget check has not yet been performed.
+
 - **Recoverable backup restore (#61):** backups are validated and their media is staged
   before activation. A failed replacement reopens the previous library, and an interrupted
   replacement is rolled back at startup. Locked source audio can be retried in the same

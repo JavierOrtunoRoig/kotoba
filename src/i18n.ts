@@ -12,6 +12,7 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "No se pudo guardar el repaso.": "Could not save the review.",
   "Audio: {audio}": "Audio: {audio}",
   "Sin audio": "No audio",
   "Hay {count} palabras con audio distinto entre fuentes activas.": "Audio differs between active sources for {count} words.",
@@ -493,6 +494,7 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "No se pudo guardar el repaso.": "復習を保存できませんでした。",
   "Audio: {audio}": "音声: {audio}",
   "Sin audio": "音声なし",
   "Hay {count} palabras con audio distinto entre fuentes activas.": "{count} 件の単語で、有効なソース間の音声が異なります。",

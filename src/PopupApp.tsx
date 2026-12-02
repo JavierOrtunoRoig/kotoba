@@ -15,7 +15,7 @@ import { useT } from "./i18n";
 import { playAudio } from "./audio";
 import { IconArrow, IconClose, IconSound } from "./Icons";
 
-type Status = "loading" | "ready" | "answered" | "empty";
+type Status = "loading" | "ready" | "answered" | "failed" | "empty";
 
 type Props = {
   variant: "popup" | "widget";
@@ -36,9 +36,12 @@ export default function PopupApp({ variant }: Props) {
   const shownAt = useRef(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
+  const statusRef = useRef<Status>("loading");
+  statusRef.current = status;
 
   const load = useCallback(
     async (excludeId?: number) => {
+      statusRef.current = "loading";
       setStatus("loading");
       setResult(null);
       setAnswer("");
@@ -95,6 +98,7 @@ export default function PopupApp({ variant }: Props) {
 
   useEffect(() => {
     const unlistenShow = listen("challenge:show", () => {
+      if (variant === "widget" && statusRef.current !== "empty") return;
       void load();
     });
     const unlistenSettings = listen<Settings>("settings:changed", (event) => {
@@ -104,7 +108,7 @@ export default function PopupApp({ variant }: Props) {
       void unlistenShow.then((fn) => fn());
       void unlistenSettings.then((fn) => fn());
     };
-  }, [load]);
+  }, [load, variant]);
 
   useEffect(() => {
     if (status === "ready") {
@@ -167,6 +171,7 @@ export default function PopupApp({ variant }: Props) {
         }
       } catch (caught) {
         setError(String(caught));
+        setStatus("failed");
       } finally {
         busy.current = false;
       }
@@ -254,7 +259,17 @@ export default function PopupApp({ variant }: Props) {
                 : challenge.item.meaning}
             </p>
 
-            {status !== "answered" ? (
+            {status === "failed" ? (
+              <div className="popup-feedback" role="alert">
+                <p>{t("No se pudo guardar el repaso.")}</p>
+                <p>{error}</p>
+                <div className="popup-actions">
+                  <button type="button" className="primary small" onClick={next}>
+                    {t("Siguiente")}
+                  </button>
+                </div>
+              </div>
+            ) : status !== "answered" ? (
               <form
                 className="popup-form"
                 onSubmit={(event) => {
