@@ -12,6 +12,11 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "No hay palabras disponibles con los ajustes actuales.": "No words are available with the current settings.",
+  "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "New words per day is set to 0. Change this setting to introduce new words.",
+  "Has alcanzado el límite de palabras nuevas de hoy. Habrá más disponibles mañana.": "You have reached today's new word limit. More will be available tomorrow.",
+  "Ir a Ajustes": "Go to Settings",
+
   "No se pudo guardar el repaso.": "Could not save the review.",
   "Audio: {audio}": "Audio: {audio}",
   "Sin audio": "No audio",
@@ -494,6 +499,11 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "No hay palabras disponibles con los ajustes actuales.": "現在の設定では利用できる単語がありません。",
+  "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "一日の新しい単語数が0です。設定を変更してください。",
+  "Has alcanzado el límite de palabras nuevas de hoy. Habrá más disponibles mañana.": "今日の新しい単語の上限に達しました。明日また学習できます。",
+  "Ir a Ajustes": "設定を開く",
+
   "No se pudo guardar el repaso.": "復習を保存できませんでした。",
   "Audio: {audio}": "音声: {audio}",
   "Sin audio": "音声なし",
