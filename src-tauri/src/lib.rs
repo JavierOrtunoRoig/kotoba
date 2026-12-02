@@ -248,7 +248,9 @@ async fn review_ankiconnect_mappings(app: tauri::AppHandle, inspection: models::
         let mut conn = state.db.lock().map_err(to_err)?;
         if !db::load_settings(&conn).map_err(to_err)?.ankiconnect_enabled || serde_json::to_value(ankideck::load_selection(&conn).map_err(to_err)?).map_err(to_err)? != serde_json::to_value(Some(&selection)).map_err(to_err)? { return Err("AnkiConnect settings changed; try again".into()); }
         let summary = ankideck::review_mappings(&mut conn, &selection, &snapshot, &inspection, &mapping).map_err(to_err)?;
-        save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary}))?;
+        if let Err(error) = save_anki_result(&conn, serde_json::json!({"time": chrono::Utc::now().to_rfc3339(), "summary": summary})) {
+            log::warn!("Could not save AnkiConnect sync result after committing the library: {error}");
+        }
         Ok(summary)
     }).await.map_err(to_err)?
 }
@@ -297,11 +299,9 @@ fn scheduled_anki_sync(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "tauri-plugin-wdio-webdriver")]
 #[tauri::command]
 async fn e2e_scheduled_anki_sync(app: tauri::AppHandle) -> Result<(), String> {
-    if !cfg!(feature = "tauri-plugin-wdio-webdriver") {
-        return Err("Only available in desktop tests".into());
-    }
     tauri::async_runtime::spawn_blocking(move || scheduled_anki_sync(&app)).await.map_err(to_err)?
 }
 
@@ -1256,6 +1256,7 @@ pub fn run() {
             replace_ankiconnect_import,
             import_ankiconnect,
             synchronize_ankiconnect,
+            #[cfg(feature = "tauri-plugin-wdio-webdriver")]
             e2e_scheduled_anki_sync,
             inspect_ankiconnect_mappings,
             review_ankiconnect_mappings,

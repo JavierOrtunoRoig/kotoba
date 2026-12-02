@@ -26,8 +26,11 @@ export default function MainApp() {
   const [view, setView] = useState<View>("practice");
   const [toast, setToast] = useState<string | null>(null);
   const hasLibrary = useRef(false);
-  if (boot && boot.item_count > 0) hasLibrary.current = true;
-  if (boot && boot.item_count === 0 && view === "settings") hasLibrary.current = false;
+
+  useEffect(() => {
+    if (boot && boot.item_count > 0) hasLibrary.current = true;
+    if (boot && boot.item_count === 0 && view === "settings") hasLibrary.current = false;
+  }, [boot?.item_count, view]);
 
   const language = boot?.settings.language ?? "es";
   const t = useT(language);

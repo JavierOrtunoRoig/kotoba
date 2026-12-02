@@ -81,10 +81,18 @@ describe('AnkiConnect manual import', () => {
       await browser.waitUntil(async () => (await $('.rail-meta').getText()).includes('0 nuevas'), { timeout: 10000 });
       assert.equal(await $('.prompt').getText(), original);
       assert.equal(await input.getValue(), 'draft answer');
+      const totalsAfterRetirement = await $('.rail-meta').getText();
+      await browser.executeAsync(async (done) => {
+        window.syncEvents = 0;
+        await window.__TAURI__.event.listen('library:changed', () => { window.syncEvents++; });
+        done();
+      });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
       assert.ok(await scheduled());
       assert.equal(await $('.prompt').getText(), original);
       assert.equal(await input.getValue(), 'draft answer');
+      assert.equal(await $('.rail-meta').getText(), totalsAfterRetirement);
+      assert.equal(await browser.execute(() => window.syncEvents), 0);
       await $('button=No lo sé').click();
       await $('[role="status"].feedback').waitForDisplayed({ timeout: 10000 });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
