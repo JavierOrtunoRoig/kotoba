@@ -3,8 +3,10 @@
 - **Widget review refresh (#62):** scheduled refreshes keep the current question,
   partial answer and feedback; an idle widget can load newly eligible words. A failed
   submission is visible and offers advance without resubmitting an uncertain review.
-  Automated interface tests cover refresh, advance, failures and popup behavior.
-  The manual Windows scheduler/widget check has not yet been performed.
+  Automated interface tests cover refresh, advance, failures and popup behavior. On
+  Windows, the desktop test verified a partial answer and feedback across two real
+  scheduler firings with DND and fullscreen suppression off, then advanced to the next
+  word. The widget now has the Tauri permissions needed to receive events.
 
 - **Recoverable backup restore (#61):** backups are validated and their media is staged
   before activation. A failed replacement reopens the previous library, and an interrupted
