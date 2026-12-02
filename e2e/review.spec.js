@@ -18,7 +18,14 @@ describe('desktop review persistence', () => {
       }, fixture);
       await $('.dropzone').click();
       await $('[role="dialog"]').waitForExist({ timeout: 30000 });
-      const targets = await (await fetch(`http://127.0.0.1:${process.env.KOTOBA_E2E_DEBUG_PORT}/json`)).json();
+      let targets;
+      await browser.waitUntil(async () => {
+        try {
+          const response = await fetch(`http://127.0.0.1:${process.env.KOTOBA_E2E_DEBUG_PORT}/json`);
+          targets = await response.json();
+          return targets.some(target => target.type === 'page');
+        } catch { return false; }
+      }, { timeout: 15000, interval: 250, timeoutMsg: 'WebView2 debugging endpoint did not become available' });
       const page = targets.find(target => target.type === 'page' && target.url.includes('index.html')) ?? targets.find(target => target.type === 'page');
       assert.ok(page, 'WebView2 debugging target is available');
       const socket = new WebSocket(page.webSocketDebuggerUrl);
