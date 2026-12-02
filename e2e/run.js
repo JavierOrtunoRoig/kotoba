@@ -111,10 +111,12 @@ try {
     await run(['exec', '--', 'wdio', 'run', 'wdio.conf.js'], { ...phaseEnv, KOTOBA_E2E_PHASE: phase });
   }
 } catch (error) {
-  const logs = join(profile, 'logs');
-  if (existsSync(logs)) {
-    for (const file of readdirSync(logs, { withFileTypes: true })) {
-      if (file.isFile()) console.error(`\n--- ${file.name} ---\n${readFileSync(join(logs, file.name), 'utf8').slice(-16384)}`);
+  for (const phaseProfile of [profile, join(profile, 'first-run'), join(profile, 'widget')]) {
+    const logs = join(phaseProfile, 'logs');
+    if (existsSync(logs)) {
+      for (const file of readdirSync(logs, { withFileTypes: true })) {
+        if (file.isFile()) console.error(`\n--- ${join(logs, file.name)} ---\n${readFileSync(join(logs, file.name), 'utf8').slice(-16384)}`);
+      }
     }
   }
   throw error;
