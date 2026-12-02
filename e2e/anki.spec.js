@@ -13,7 +13,7 @@ describe('AnkiConnect manual import', () => {
     await $('button=Guardar cambios').click();
     const connect = await $('button=Comprobar conexión');
     await connect.waitForEnabled({ timeout: 30000 });
-    await connect.click();
+    await $('button=Comprobar conexión').click();
     const confirmation = await $('[role="group"][aria-label="Confirmar perfil de Anki"]');
     await confirmation.waitForDisplayed({ timeout: 30000 });
     assert.match(await confirmation.getText(), /mismo nombre/);
@@ -66,6 +66,43 @@ describe('AnkiConnect manual import', () => {
     assert.ok(firstRun ? ['いぬ', 'ねこ'].includes(challenge.item.reading) : challenge.item.reading === 'いぬ');
     assert.equal(challenge.item.has_audio, true);
     if (firstRun) {
+      // Exercise the same scheduled operation without waiting for its 15-minute timer.
+      const scheduled = () => browser.executeAsync(async (done) => {
+        try { await window.__TAURI__.core.invoke('e2e_scheduled_anki_sync'); done(null); }
+        catch (error) { done(String(error)); }
+      });
+      await $('button*=Practicar').click();
+      const input = await $('.answer-input');
+      await input.waitForDisplayed({ timeout: 10000 });
+      await input.setValue('draft answer');
+      const original = await $('.prompt').getText();
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/empty`, { method: 'POST' });
+      assert.equal(await scheduled(), null);
+      await browser.waitUntil(async () => (await $('.rail-meta').getText()).includes('0 nuevas'), { timeout: 10000 });
+      assert.equal(await $('.prompt').getText(), original);
+      assert.equal(await input.getValue(), 'draft answer');
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
+      assert.ok(await scheduled());
+      assert.equal(await $('.prompt').getText(), original);
+      assert.equal(await input.getValue(), 'draft answer');
+      await $('button=No lo sé').click();
+      await $('[role="status"].feedback').waitForDisplayed({ timeout: 10000 });
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/empty`, { method: 'POST' });
+      assert.equal(await scheduled(), null);
+      assert.equal(await $('.prompt').getText(), original);
+      assert.equal(await $('[role="status"].feedback').isDisplayed(), true);
+      await $('button*=Siguiente').click();
+      await $('.empty-card').waitForDisplayed({ timeout: 10000 });
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/added`, { method: 'POST' });
+      assert.equal(await scheduled(), null);
+      await $('.answer-input').waitForDisplayed({ timeout: 10000 });
+      assert.match(await $('.prompt').getText(), /とり|bird/);
+      await browser.waitUntil(async () => !(await $('.rail-meta').getText()).includes('0 nuevas'), { timeout: 10000 });
+      await $('button*=Ajustes').click();
+      await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
+      await $('button=Sincronizar ahora').click();
+      await browser.waitUntil(async () => (await $('body').getText()).includes('Sincroniz'), { timeout: 10000 });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/media-fail`, { method: 'POST' });
       await $('button=Sincronizar ahora').click();
       await browser.waitUntil(async () => (await $('body').getText()).includes('No se pudo recuperar el audio de 2 notas'), { timeout: 30000 });
@@ -110,7 +147,7 @@ describe('AnkiConnect manual import', () => {
       assert.equal(afterMerge.item_count, 1);
     }
     await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
-    await connect.click();
+    await $('button=Comprobar conexión').click();
     await browser.waitUntil(async () => (await $('body').getText()).includes('AnkiConnect returned an HTTP error'), { timeout: 10000 });
     assert.doesNotMatch(await $('body').getText(), /Conectado\. Perfil activo/);
     const afterFailure = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('bootstrap')));

@@ -291,6 +291,20 @@ fn sync_anki(app: &tauri::AppHandle, decks: Option<Vec<String>>) -> Result<ankid
         sync_anki_with(&state, decks, |selection| ankideck::fetch_selection_with_audio(selection, &active_media_dir(&state.media_dir)))
 }
 
+fn scheduled_anki_sync(app: &tauri::AppHandle) -> Result<(), String> {
+    sync_anki(app, None)?;
+    let _ = app.emit("library:changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn e2e_scheduled_anki_sync(app: tauri::AppHandle) -> Result<(), String> {
+    if !cfg!(feature = "tauri-plugin-wdio-webdriver") {
+        return Err("Only available in desktop tests".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || scheduled_anki_sync(&app)).await.map_err(to_err)?
+}
+
 fn record_import_audio_pending(conn: &rusqlite::Connection, summary: &ImportSummary) -> Result<(), String> {
     if summary.audio_missing > 0 || summary.audio_conflicts > 0 {
         let conflicts = ankideck::pending_conflict_notes(conn).map_err(to_err)?;
@@ -1202,7 +1216,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let origin = std::time::Instant::now();
                 loop {
-                    anki_schedule_step(|| origin.elapsed(), || { let _ = sync_anki(&anki_app, None); }, std::thread::sleep);
+                    anki_schedule_step(|| origin.elapsed(), || { let _ = scheduled_anki_sync(&anki_app); }, std::thread::sleep);
                 }
             });
 
@@ -1242,6 +1256,7 @@ pub fn run() {
             replace_ankiconnect_import,
             import_ankiconnect,
             synchronize_ankiconnect,
+            e2e_scheduled_anki_sync,
             inspect_ankiconnect_mappings,
             review_ankiconnect_mappings,
             ankiconnect_conflicts,

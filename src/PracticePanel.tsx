@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   directionHint,
@@ -39,6 +40,8 @@ export default function PracticePanel({
   const shownAt = useRef(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
+  const [libraryVersion, setLibraryVersion] = useState(0);
+  const handledLibraryVersion = useRef(0);
 
   const load = useCallback(
     async (excludeId?: number) => {
@@ -81,6 +84,17 @@ export default function PracticePanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const unlisten = listen("library:changed", () => setLibraryVersion((version) => version + 1));
+    return () => { void unlisten.then((fn) => fn()); };
+  }, []);
+
+  useEffect(() => {
+    if (libraryVersion === handledLibraryVersion.current || status === "loading") return;
+    handledLibraryVersion.current = libraryVersion;
+    if (status === "empty") void load();
+  }, [libraryVersion, status, load]);
 
   useEffect(() => {
     if (status === "ready") {
