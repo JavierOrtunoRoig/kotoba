@@ -1,4 +1,5 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
 describe('desktop review persistence', () => {
@@ -19,13 +20,18 @@ describe('desktop review persistence', () => {
       await $('.dropzone').click();
       await $('[role="dialog"]').waitForExist({ timeout: 30000 });
       let targets;
-      await browser.waitUntil(async () => {
+      try { await browser.waitUntil(async () => {
         try {
           const response = await fetch(`http://127.0.0.1:${process.env.KOTOBA_E2E_DEBUG_PORT}/json`);
           targets = await response.json();
           return targets.some(target => target.type === 'page');
         } catch { return false; }
-      }, { timeout: 15000, interval: 250, timeoutMsg: 'WebView2 debugging endpoint did not become available' });
+      }, { timeout: 15000, interval: 250, timeoutMsg: 'WebView2 debugging endpoint did not become available' }); }
+      catch (error) {
+        const diagnostics = execFileSync('powershell.exe', ['-NoProfile', '-Command', "$profilePath = $env:WEBVIEW2_USER_DATA_FOLDER; Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.CommandLine -like ('*' + $profilePath + '*') } | ForEach-Object { if ($_.CommandLine -match '--remote-debugging-port[= ]\\d+') { $Matches[0] } else { 'no remote debugging argument' } }"], { encoding: 'utf8' });
+        console.error(`WebView2 debug port ${process.env.KOTOBA_E2E_DEBUG_PORT}; matching process arguments: ${diagnostics || '(none)'}`);
+        throw error;
+      }
       const page = targets.find(target => target.type === 'page' && target.url.includes('index.html')) ?? targets.find(target => target.type === 'page');
       assert.ok(page, 'WebView2 debugging target is available');
       const socket = new WebSocket(page.webSocketDebuggerUrl);
