@@ -1,4 +1,8 @@
 # Project status
+- **Offline sample onboarding (#72):** first-run users can opt into ten bundled
+  Japanese words without an Anki deck. Sample activation is transactional and
+  repeatable, preserving review history; file import, AnkiConnect and restore remain available.
+
 - **Active source reconciliation (#71):** linking, synchronization, pending source
   review and collision previews use the same source decision. Explicit choices survive
   sync; a retired choice requires review. SQLite workflow tests cover consensus, audio

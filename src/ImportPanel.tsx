@@ -40,6 +40,21 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
     };
   }, []);
 
+  async function startSample() {
+    setError(null);
+    setRetryError(null);
+    setRestoreError(true);
+    setBusy(true);
+    try {
+      await api.activateSample();
+      await onImported();
+    } catch (caught) {
+      setError(String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function restore() {
     setError(null);
     setRetryError(null);
@@ -121,6 +136,11 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
                 { deck: "Genki 1", format: ".apkg" },
               )}
             </p>
+
+            <p className="sub">{t("Prueba opcional: 10 palabras japonesas incluidas, sin conexión ni Anki.")}</p>
+            <button type="button" className="primary" disabled={busy} onClick={() => void startSample()}>
+              {t("Probar muestra gratuita")}
+            </button>
 
             <button
               type="button"

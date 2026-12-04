@@ -7,7 +7,7 @@ import ImportPanel from './ImportPanel';
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
-vi.mock('./api', () => ({ api: { inspectImport: vi.fn() } }));
+vi.mock('./api', () => ({ api: { inspectImport: vi.fn(), activateSample: vi.fn() } }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 it('returns focus to Retry after a failed inspection is retried and mapping is cancelled', async () => {
@@ -25,4 +25,20 @@ it('returns focus to Retry after a failed inspection is retried and mapping is c
   fireEvent.keyDown(dialog, { key: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(document.activeElement).toBe(retry);
+});
+
+
+it('offers the optional sample and retries a failed activation', async () => {
+  api.activateSample.mockRejectedValueOnce('Sample unavailable').mockResolvedValueOnce();
+  const onImported = vi.fn();
+  render(<ImportPanel language="es" onImported={onImported} onConnectAnki={() => {}} />);
+  expect(screen.getByText(/Prueba opcional/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Elegir archivo/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /Conectar AnkiConnect/ })).toBeTruthy();
+  const sample = screen.getByRole('button', { name: /Probar muestra gratuita/ });
+  fireEvent.click(sample);
+  expect(await screen.findByText('Sample unavailable')).toBeTruthy();
+  fireEvent.click(sample);
+  await waitFor(() => expect(onImported).toHaveBeenCalledTimes(1));
+  expect(api.activateSample).toHaveBeenCalledTimes(2);
 });

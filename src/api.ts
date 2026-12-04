@@ -279,6 +279,7 @@ export interface ReplacementMatch {
 export interface ReplacementChoice { note_id: number; item_id: number; source_uid: string }
 
 export const api = {
+  activateSample: () => invoke<void>("activate_sample"),
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
   ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number; audio_pending?: number; audio_conflicts?: number } } | null>("ankiconnect_last_result"),
