@@ -26,6 +26,9 @@ export default function MainApp() {
   const [view, setView] = useState<View>("practice");
   const [toast, setToast] = useState<string | null>(null);
   const hasLibrary = useRef(false);
+  const bootRef = useRef<Bootstrap | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const [startupError, setStartupError] = useState<string | null>(null);
 
   useEffect(() => {
     if (boot && boot.item_count > 0) hasLibrary.current = true;
@@ -35,12 +38,29 @@ export default function MainApp() {
   const language = boot?.settings.language ?? "es";
   const t = useT(language);
 
-  const refresh = useCallback(async () => {
-    try {
-      setBoot(await api.bootstrap());
-    } catch (error) {
-      setToast(String(error));
+  const refresh = useCallback(() => {
+    if (bootRef.current) {
+      return api.bootstrap().then((result) => {
+        bootRef.current = result;
+        setBoot(result);
+      }).catch((error) => setToast(String(error)));
     }
+    if (inFlight.current) return inFlight.current;
+    setStartupError(null);
+    const request = (async () => {
+      try {
+        const result = await api.bootstrap();
+        bootRef.current = result;
+        setBoot(result);
+      } catch (error) {
+        if (bootRef.current) setToast(String(error));
+        else setStartupError(String(error) || "Error desconocido");
+      } finally {
+        inFlight.current = null;
+      }
+    })();
+    inFlight.current = request;
+    return request;
   }, []);
 
   useEffect(() => {
@@ -127,8 +147,18 @@ export default function MainApp() {
   if (!boot) {
     return (
       <div className="boot">
-        <span className="boot-seal">言</span>
-        <span className="boot-word">kotoba</span>
+        {startupError ? (
+          <div className="boot-error" role="alert">
+            <h1>No se pudo cargar la biblioteca.</h1>
+            <p>{startupError}</p>
+            <button type="button" onClick={() => { void refresh(); }}>Reintentar</button>
+          </div>
+        ) : (
+          <>
+            <span className="boot-seal">言</span>
+            <span className="boot-word">kotoba</span>
+          </>
+        )}
       </div>
     );
   }

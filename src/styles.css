@@ -137,6 +137,13 @@ body.popup-window::before {
   gap: 16px;
 }
 
+.boot-error {
+  max-width: 32rem;
+  padding: 2rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .boot-seal {
   width: 58px;
   height: 58px;

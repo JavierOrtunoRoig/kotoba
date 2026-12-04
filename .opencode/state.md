@@ -1,5 +1,9 @@
 # Project status
 
+- **Startup recovery (#68):** a failed initial library load shows a persistent error
+  and Retry action. Retrying displays the splash while loading, prevents overlapping
+  requests and opens onboarding or Practice on success; repeated failures remain retryable.
+
 - **Settings appearance (#67):** theme and scale preview while editing; leaving
   Settings restores the saved appearance, including live system-theme following
   in automatic mode. Saving keeps the selected appearance across navigation and restart.
