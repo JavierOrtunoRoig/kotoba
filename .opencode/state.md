@@ -1,5 +1,9 @@
 # Project status
 
+- **Settings appearance (#67):** theme and scale preview while editing; leaving
+  Settings restores the saved appearance, including live system-theme following
+  in automatic mode. Saving keeps the selected appearance across navigation and restart.
+
 - **Mapping keyboard support (#66):** the mapping dialog moves focus inside,
   wraps Tab at its boundaries, cancels on Escape and restores the opening control.
   Automated interface tests cover focus, cancellation, picker protection and valid mapping.

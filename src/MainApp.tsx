@@ -74,10 +74,10 @@ export default function MainApp() {
   }, [toast]);
 
   useEffect(() => {
-    if (boot) {
+    if (boot && view !== "settings") {
       applyAppearance(boot.settings.theme, boot.settings.font_scale);
     }
-  }, [boot?.settings.theme, boot?.settings.font_scale]);
+  }, [view, boot?.settings.theme, boot?.settings.font_scale]);
 
   // Update prompt on startup. Only in the installed app: signing and updating a
   // development binary would break the `tauri dev` flow.
