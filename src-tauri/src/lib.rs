@@ -1,5 +1,6 @@
 mod ankiconnect;
 mod ankideck;
+mod anki_projection;
 mod db;
 mod i18n;
 mod import;

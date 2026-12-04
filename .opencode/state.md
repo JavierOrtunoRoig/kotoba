@@ -1,5 +1,10 @@
 # Project status
 
+- **AnkiConnect note projection (#69):** import, synchronization and replacement
+  preview and confirmation share one deterministic mapping for normalized word fields
+  and duplicate identity. Fixture and workflow tests cover cloze, markup, metadata,
+  duplicate matching and reading fallback while preserving existing source and audio policies.
+
 - **Startup recovery (#68):** a failed initial library load shows a persistent error
   and Retry action. Retrying displays the splash while loading, prevents overlapping
   requests and opens onboarding or Practice on success; repeated failures remain retryable.
