@@ -261,7 +261,7 @@ pub(crate) fn endpoint() -> String {
     URL.into()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub profile: String,
     pub deck: String,
@@ -281,7 +281,7 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedType {
     pub mid: i64,
     pub name: String,
@@ -1992,7 +1992,7 @@ mod tests {
     #[test]
     fn scheduled_refresh_respects_settings_selection_and_connection_failures() {
         use std::cell::Cell;
-        use std::sync::{Mutex, atomic::AtomicBool};
+        use std::sync::Mutex;
         let mut conn = database();
         let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
         let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
@@ -2002,35 +2002,36 @@ mod tests {
         let mut settings = db::load_settings(&conn).unwrap();
         settings.ankiconnect_enabled = true;
         db::save_settings(&conn, &settings).unwrap();
-        let state = crate::AppState { db: Mutex::new(conn), db_path: Default::default(), media_dir: Default::default(), popup_visible: AtomicBool::new(false), widget_visible: AtomicBool::new(false), challenges: Mutex::new(Default::default()), anki_busy: AtomicBool::new(false) };
+        let database = Mutex::new(conn);
+        let operations = crate::anki_operations::Operations::default();
         let clock = Cell::new(std::time::Duration::ZERO);
         let (url, server) = fake_anki([vec![json!(6), json!("Japanese")], snapshot_responses(), vec![json!(6), json!("Japanese")]].concat());
-        crate::anki_schedule_step(|| clock.get(), || { crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
+        crate::anki_schedule_step(|| clock.get(), || { operations.synchronize(&database, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
         server.join().unwrap();
         assert_eq!(clock.get().as_secs(), 900);
         {
-            let conn = state.db.lock().unwrap();
+            let conn = database.lock().unwrap();
             settings.ankiconnect_enabled = false;
             db::save_settings(&conn, &settings).unwrap();
         }
-        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |_| panic!("disabled sync contacted Anki")).is_err()); }, |delay| clock.set(clock.get() + delay));
+        crate::anki_schedule_step(|| clock.get(), || { assert!(operations.synchronize(&database, None, |_| panic!("disabled sync contacted Anki")).is_err()); }, |delay| clock.set(clock.get() + delay));
         {
-            let conn = state.db.lock().unwrap();
+            let conn = database.lock().unwrap();
             settings.ankiconnect_enabled = true;
             db::save_settings(&conn, &settings).unwrap();
         }
         let (url, server) = fake_anki(vec![json!(6), json!("Other")]);
-        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
+        crate::anki_schedule_step(|| clock.get(), || { assert!(operations.synchronize(&database, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
         server.join().unwrap();
-        crate::anki_schedule_step(|| clock.get(), || { assert!(crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
+        crate::anki_schedule_step(|| clock.get(), || { assert!(operations.synchronize(&database, None, |selection| fetch_selection_at(selection, &url)).is_err()); }, |delay| clock.set(clock.get() + delay));
         assert_eq!(clock.get().as_secs(), 3600);
-        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 2);
-        crate::sync_anki_with(&state, Some(vec![]), |selection| fetch_selection_at(selection, &url)).unwrap();
-        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 0);
+        assert_eq!(db::count_items(&database.lock().unwrap()).unwrap(), 2);
+        operations.synchronize(&database, Some(vec![]), |selection| fetch_selection_at(selection, &url)).unwrap();
+        assert_eq!(db::count_items(&database.lock().unwrap()).unwrap(), 0);
         let (url, server) = fake_anki(vec![json!(6), json!("Japanese"), json!(6), json!("Japanese")]);
-        crate::anki_schedule_step(|| clock.get(), || { crate::sync_anki_with(&state, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
+        crate::anki_schedule_step(|| clock.get(), || { operations.synchronize(&database, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
         server.join().unwrap();
-        assert_eq!(db::count_items(&state.db.lock().unwrap()).unwrap(), 0);
+        assert_eq!(db::count_items(&database.lock().unwrap()).unwrap(), 0);
     }
 
     #[test]
@@ -2215,7 +2216,7 @@ mod tests {
 
     #[test]
     fn coordinator_records_audio_failure_and_clears_it_after_recovery() {
-        use std::sync::{Mutex, atomic::AtomicBool};
+        use std::sync::Mutex;
         let mut conn = database();
         let media = tempfile::tempdir().unwrap();
         let mut responses = snapshot_responses();
@@ -2233,20 +2234,21 @@ mod tests {
         let mut settings = db::load_settings(&conn).unwrap();
         settings.ankiconnect_enabled = true;
         db::save_settings(&conn, &settings).unwrap();
-        let state = crate::AppState { db: Mutex::new(conn), db_path: Default::default(), media_dir: media.path().into(), popup_visible: AtomicBool::new(false), widget_visible: AtomicBool::new(false), challenges: Mutex::new(Default::default()), anki_busy: AtomicBool::new(false) };
+        let database = Mutex::new(conn);
+        let operations = crate::anki_operations::Operations::default();
         let sync_responses = |result: Value| [vec![json!(6),json!("Japanese")], responses.clone(), vec![json!(6),json!("Japanese"), result, json!(6),json!("Japanese")]].concat();
         let (url, server) = fake_anki([sync_responses(json!(false)), sync_responses(json!("YXVkaW8="))].concat());
-        let failed = crate::sync_anki_with(&state, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
+        let failed = operations.synchronize(&database, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
         assert_eq!((failed.pending, failed.audio_pending), (2, 2));
-        let status: String = state.db.lock().unwrap().query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 2);
-        let recovered = crate::sync_anki_with(&state, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
+        let status = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert_eq!(status["summary"]["audio_pending"], 2);
+        let recovered = operations.synchronize(&database, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
         assert_eq!((recovered.pending, recovered.audio_pending), (0, 0));
         let requests = server.join().unwrap();
         assert!(requests.iter().all(|request| ["version", "getActiveProfile", "deckNames", "findCards", "cardsInfo", "notesInfo", "modelNamesAndIds", "retrieveMediaFile"].contains(&request["action"].as_str().unwrap())));
-        let status: String = state.db.lock().unwrap().query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 0);
-        assert!(db::all_items(&state.db.lock().unwrap()).unwrap().iter().all(|item| item.has_audio));
+        let status = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert_eq!(status["summary"]["audio_pending"], 0);
+        assert!(db::all_items(&database.lock().unwrap()).unwrap().iter().all(|item| item.has_audio));
     }
 
     #[test]
@@ -2269,7 +2271,7 @@ mod tests {
         let summary = import(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
         assert_eq!((summary.items_inserted, summary.audio_missing), (2, 2));
         assert!(summary.warnings.iter().any(|warning| warning == AUDIO_WARNING));
-        crate::record_import_audio_pending(&conn, &summary).unwrap();
+        crate::anki_operations::record_import_audio_pending(&conn, &summary).unwrap();
         let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 2);
         server.join().unwrap();

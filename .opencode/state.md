@@ -1,5 +1,13 @@
 # Project status
 
+- **AnkiConnect write lifecycle (#70):** manual and scheduled sync, mapping review,
+  import, and linking share operation exclusion and post-fetch validation. Practice
+  and Progress can read SQLite during network requests. Changing the AnkiConnect
+  setting or clearing the library invalidates an in-flight snapshot. Sync and
+  mapping review record results through the same module. Windows regression coverage
+  exercises overlapping requests, settings changes, failed fetches and one scheduled
+  refresh event per success. Rust tests cover offline deck selection and audio retries.
+
 - **AnkiConnect note projection (#69):** import, synchronization and replacement
   preview and confirmation share one deterministic mapping for normalized word fields
   and duplicate identity. Fixture and workflow tests cover cloze, markup, metadata,

@@ -1,5 +1,50 @@
 import assert from 'node:assert/strict';
 
+function invoke(command, args = {}) {
+  return browser.executeAsync(async (command, args, done) => {
+    try { done({ value: await window.__TAURI__.core.invoke(command, args) }); }
+    catch (error) { done({ failure: String(error) }); }
+  }, command, args);
+}
+
+async function checkInterruptedSync() {
+  const ankiUrl = process.env.KOTOBA_E2E_ANKI_URL;
+  const { value: before } = await invoke('ankiconnect_last_result');
+  await fetch(`${ankiUrl}/empty`, { method: 'POST' });
+  await fetch(`${ankiUrl}/hold-snapshot`, { method: 'POST' });
+  try {
+    await browser.execute(() => {
+      window.interruptedSync = { pending: true };
+      window.__TAURI__.core.invoke('synchronize_ankiconnect').then(
+        () => { window.interruptedSync = { pending: false }; },
+        error => { window.interruptedSync = { pending: false, failure: String(error) }; },
+      );
+    });
+    await browser.waitUntil(async () => (await (await fetch(`${ankiUrl}/snapshot-held`)).text()) === 'yes', { timeout: 5000 });
+    const overlap = await invoke('e2e_scheduled_anki_sync');
+    assert.match(overlap.failure, /operation is in progress/);
+    const { value: practice } = await invoke('next_challenge');
+    assert.ok(practice.item);
+    const { value: progress } = await invoke('get_stats');
+    assert.equal(progress.new_available, 2);
+    const { value: settings } = await invoke('get_settings');
+    const disabled = await invoke('update_settings', { settings: { ...settings, ankiconnect_enabled: false } });
+    assert.equal(disabled.value.ankiconnect_enabled, false);
+    const enabled = await invoke('update_settings', { settings });
+    assert.equal(enabled.value.ankiconnect_enabled, true);
+  } finally {
+    await fetch(`${ankiUrl}/release-snapshot`, { method: 'POST' });
+    await fetch(`${ankiUrl}/online`, { method: 'POST' });
+  }
+  await browser.waitUntil(async () => !(await browser.execute(() => window.interruptedSync.pending)), { timeout: 10000 });
+  const interrupted = await browser.execute(() => window.interruptedSync);
+  assert.match(interrupted.failure ?? '', /settings changed/);
+  const { value: after } = await invoke('ankiconnect_last_result');
+  assert.deepEqual(after, before);
+  const { value: boot } = await invoke('bootstrap');
+  assert.equal(boot.item_count, 2);
+}
+
 describe('AnkiConnect manual import', () => {
   it('confirms the profile, imports a subdeck and preserves an existing word', async () => {
     await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
@@ -66,6 +111,7 @@ describe('AnkiConnect manual import', () => {
     assert.ok(firstRun ? ['いぬ', 'ねこ'].includes(challenge.item.reading) : challenge.item.reading === 'いぬ');
     assert.equal(challenge.item.has_audio, true);
     if (firstRun) {
+      await checkInterruptedSync();
       // Exercise the same scheduled operation without waiting for its 15-minute timer.
       const scheduled = () => browser.executeAsync(async (done) => {
         try { await window.__TAURI__.core.invoke('e2e_scheduled_anki_sync'); done(null); }
@@ -89,6 +135,8 @@ describe('AnkiConnect manual import', () => {
       });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/offline`, { method: 'POST' });
       assert.ok(await scheduled());
+      const { value: failed } = await invoke('ankiconnect_last_result');
+      assert.match(failed.error, /HTTP error/);
       assert.equal(await $('.prompt').getText(), original);
       assert.equal(await input.getValue(), 'draft answer');
       assert.equal(await $('.rail-meta').getText(), totalsAfterRetirement);
@@ -98,6 +146,10 @@ describe('AnkiConnect manual import', () => {
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/online`, { method: 'POST' });
       await fetch(`${process.env.KOTOBA_E2E_ANKI_URL}/empty`, { method: 'POST' });
       assert.equal(await scheduled(), null);
+      await browser.waitUntil(async () => (await browser.execute(() => window.syncEvents)) >= 1);
+      assert.equal(await browser.execute(() => window.syncEvents), 1);
+      const { value: recorded } = await invoke('ankiconnect_last_result');
+      assert.ok(recorded.summary);
       assert.equal(await $('.prompt').getText(), original);
       assert.equal(await $('[role="status"].feedback').isDisplayed(), true);
       await $('button*=Siguiente').click();
