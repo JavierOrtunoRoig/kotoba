@@ -1415,18 +1415,25 @@ mod tests {
         server.join().unwrap();
         snapshot.notes.retain(|note| note.id == 201);
         let note = &mut snapshot.notes[0];
-        note.fields.get_mut("Front").unwrap().value = "<b>{{c1::neko::hint}}</b>".into();
+        note.fields.get_mut("Front").unwrap().value = "".into();
         note.fields.get_mut("Back").unwrap().value = "<i>Cat</i>".into();
-        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), tags: Some(1), ..Default::default() } }], ..Default::default() };
+        for (name, value, order) in [("Kanji", "<b>{{c1::neko::hint}}</b>", 2), ("Gloss", "feline", 3), ("Lesson", "L03", 4), ("Category", "Nouns", 5), ("ExtraTags", "animal new", 6)] {
+            note.fields.insert(name.into(), Field { value: value.into(), order });
+        }
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), kanji: Some(2), gloss: Some(3), lesson: Some(4), category: Some(5), tags: Some(6), ..Default::default() } }], ..Default::default() };
         let mut imported = database();
         let inspection = inspect(&imported, "Japanese", "Japanese", &snapshot).unwrap();
         import(&mut imported, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
-        let row = |conn: &Connection| conn.query_row("SELECT reading, meaning, lesson, category, tags, dedup_key FROM items WHERE id = 1", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?))).unwrap();
+        let row = |conn: &Connection| conn.query_row("SELECT reading, meaning, lesson, category, tags, dedup_key, kanji, kanji_gloss, meaning_plain, is_pattern, irregular FROM items WHERE id = 1", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, String>(8)?, r.get::<_, bool>(9)?, r.get::<_, bool>(10)?))).unwrap();
         let expected = row(&imported);
         assert_eq!(expected.0, "neko");
         assert_eq!(expected.1, "Cat");
         assert_eq!(expected.5, "neko|cat");
         let selection = load_selection(&imported).unwrap().unwrap();
+        snapshot.notes[0].fields.get_mut("Back").unwrap().value = "different".into();
+        synchronize(&mut imported, &selection, &snapshot).unwrap();
+        assert_eq!(row(&imported).1, "different");
+        snapshot.notes[0].fields.get_mut("Back").unwrap().value = "<i>Cat</i>".into();
         synchronize(&mut imported, &selection, &snapshot).unwrap();
         assert_eq!(row(&imported), expected);
 
