@@ -1,4 +1,8 @@
 # Project status
+- **Active source reconciliation (#71):** linking, synchronization, pending source
+  review and collision previews use the same source decision. Explicit choices survive
+  sync; a retired choice requires review. SQLite workflow tests cover consensus, audio
+  disagreement, collision history, linking, maturity and lesson dominance.
 
 - **AnkiConnect write lifecycle (#70):** manual and scheduled sync, mapping review,
   import, and linking share operation exclusion and post-fetch validation. Practice

@@ -174,12 +174,10 @@ pub fn replace_imported(
             }
             conn.execute("UPDATE anki_source_content SET content = ?1 WHERE item_id = ?2 AND source_uid = ?3", params![serde_json::to_string(&content)?, choice.item_id, uid])?;
             let sources = sources_for_item(conn, choice.item_id)?;
-            let selected = match chosen_source(conn, choice.item_id)? {
-                Some(chosen) => sources.iter().find(|source| source.source_uid == chosen),
-                None if !sources.is_empty() && sources.iter().all(|source| source.content == sources[0].content) => sources.first(),
-                None => None,
-            };
-            if let Some(source) = selected { apply_source_content(conn, choice.item_id, &source.content)?; }
+            let chosen = chosen_source(conn, choice.item_id)?;
+            if let SourceDecision::Selected(source) = reconcile_sources(&sources, chosen.as_deref()) {
+                apply_source_content(conn, choice.item_id, &source.content)?;
+            }
         }
         summary.audio_conflicts = pending_audio_conflicts(conn)?;
         if summary.audio_missing > 0 && !summary.warnings.iter().any(|warning| warning == AUDIO_WARNING) {
@@ -845,6 +843,29 @@ fn apply_source_content(conn: &Connection, id: i64, content: &SourceContent) -> 
     Ok(conn.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11, audio_file = ?13 WHERE id = ?12 AND (kanji IS NOT ?1 OR reading <> ?2 OR meaning <> ?3 OR kanji_gloss IS NOT ?5 OR lesson <> ?6 OR category <> ?7 OR tags <> ?8 OR audio_file IS NOT ?13)", params![content.kanji, content.reading, content.meaning, meaning_plain, content.gloss, content.lesson, content.category, content.tags, is_pattern, irregular, dedup_key, id, content.audio_file])?)
 }
 
+// A missing explicit choice remains pending even if the remaining sources agree.
+// This preserves the user's decision until they review the available sources again.
+enum SourceDecision<'a> {
+    Empty,
+    Selected(&'a ConflictSource),
+    NeedsChoice,
+}
+
+fn reconcile_sources<'a>(sources: &'a [ConflictSource], choice: Option<&str>) -> SourceDecision<'a> {
+    if sources.is_empty() {
+        return SourceDecision::Empty;
+    }
+    if let Some(uid) = choice {
+        return sources.iter().find(|source| source.source_uid == uid)
+            .map_or(SourceDecision::NeedsChoice, SourceDecision::Selected);
+    }
+    if sources.iter().all(|source| source.content == sources[0].content) {
+        SourceDecision::Selected(&sources[0])
+    } else {
+        SourceDecision::NeedsChoice
+    }
+}
+
 fn pending_audio_conflicts(conn: &Connection) -> Result<i64> {
     Ok(list_conflicts(conn)?.iter().filter(|conflict| {
         conflict.sources.first().is_some_and(|first| conflict.sources.iter().any(|source| source.content.audio_file != first.content.audio_file))
@@ -858,9 +879,9 @@ pub fn list_conflicts(conn: &Connection) -> Result<Vec<SourceConflict>> {
     for id in ids {
         let sources = sources_for_item(conn, id)?;
         let choice = chosen_source(conn, id)?;
-        if choice.as_ref().is_some_and(|uid| sources.iter().any(|source| &source.source_uid == uid)) { continue; }
-        if sources.is_empty() || (choice.is_none() && (sources.len() < 2 || sources.iter().all(|source| source.content == sources[0].content))) { continue; }
-        conflicts.push(SourceConflict { item_id: id, sources });
+        if matches!(reconcile_sources(&sources, choice.as_deref()), SourceDecision::NeedsChoice) {
+            conflicts.push(SourceConflict { item_id: id, sources });
+        }
     }
     Ok(conflicts)
 }
@@ -882,12 +903,7 @@ pub fn list_collisions(conn: &Connection) -> Result<Vec<SourceCollision>> {
     for id in ids {
         let sources = sources_for_item(conn, id)?;
         let choice = chosen_source(conn, id)?;
-        let selected = match choice.as_ref() {
-            Some(uid) => sources.iter().find(|source| &source.source_uid == uid),
-            None if !sources.is_empty() && sources.iter().all(|source| source.content == sources[0].content) => sources.first(),
-            None => None,
-        };
-        if let Some(incoming) = selected {
+        if let SourceDecision::Selected(incoming) = reconcile_sources(&sources, choice.as_deref()) {
             let other: Option<i64> = conn.query_row("SELECT id FROM items WHERE dedup_key = ?1 AND id <> ?2", params![source_key(&incoming.content), id], |r| r.get(0)).optional()?;
             if let Some(other_item_id) = other {
                 collisions.push(SourceCollision { item_id: id, other_item_id, current: item_content(conn, id)?, incoming: incoming.clone(), other: item_content(conn, other_item_id)?, current_progress: collision_progress(conn, id)?, other_progress: collision_progress(conn, other_item_id)?, revision: collision_revision(conn, [id, other_item_id])? });
@@ -1080,12 +1096,7 @@ pub(crate) fn apply_snapshot(
     for id in touched {
         let sources = sources_for_item(tx, id)?;
         let choice = chosen_source(tx, id)?;
-        let selected = match choice.as_ref() {
-            Some(uid) => sources.iter().find(|source| &source.source_uid == uid),
-            None if !sources.is_empty() && sources.iter().all(|source| source.content == sources[0].content) => sources.first(),
-            None => None,
-        };
-        if let Some(source) = selected {
+        if let SourceDecision::Selected(source) = reconcile_sources(&sources, choice.as_deref()) {
             let key = format!("{}|{}", text::normalize_key(&source.content.reading), text::normalize_key(&source.content.meaning));
             let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![key, id], |r| r.get(0))?;
             if !collision {
@@ -1543,6 +1554,32 @@ mod tests {
     }
 
     #[test]
+    fn retiring_chosen_source_requires_review_even_when_one_source_remains() {
+        let mut conn = database();
+        let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
+        let inspection = inspect_at(&conn, &url, "Japanese", "Japanese").unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
+        server.join().unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'file:original')", []).unwrap();
+        let mut changed = snapshot_responses();
+        changed[5][0]["fields"]["Back"]["value"] = json!("feline");
+        let (url, server) = fake_anki(changed.clone());
+        sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        let conflict = list_conflicts(&conn).unwrap().remove(0);
+        resolve_conflict(&mut conn, &conflict, "ankiconnect:Japanese:201").unwrap();
+        changed[3].as_array_mut().unwrap().remove(0);
+        changed[4].as_array_mut().unwrap().remove(0);
+        changed[5].as_array_mut().unwrap().remove(0);
+        let (url, server) = fake_anki(changed);
+        let summary = sync_at(&mut conn, &url).unwrap();
+        server.join().unwrap();
+        assert_eq!(summary.conflicts_pending, 1);
+        assert_eq!(list_conflicts(&conn).unwrap()[0].sources.len(), 1);
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "feline");
+    }
+    #[test]
     fn new_type_waits_for_mapping_while_other_notes_update() {
         let mut conn = database();
         let (url, server) = fake_anki([snapshot_responses(), snapshot_responses()].concat());
@@ -1609,6 +1646,7 @@ mod tests {
         import_at(&mut conn, &url, "Japanese", "Japanese", &inspection, &mapping).unwrap();
         server.join().unwrap();
         conn.execute("INSERT INTO srs_state (item_id, reps) VALUES (1, 7), (2, 4)", []).unwrap();
+        conn.execute("INSERT INTO review_log (item_id, shown_at, result, direction) VALUES (1, 1, 1, 'jp_to_es'), (2, 2, 0, 'jp_to_es')", []).unwrap();
         let mut changed = snapshot_responses();
         changed[5][0]["fields"]["Front"]["value"] = json!("いぬ");
         changed[5][0]["fields"]["Back"]["value"] = json!("dog");
@@ -1629,6 +1667,8 @@ mod tests {
         assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
         assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
         assert_eq!(conn.query_row("SELECT survivor_item_id FROM archived_anki_words WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM review_log WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM review_log WHERE item_id = 2", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert!(list_collisions(&conn).unwrap().is_empty());
         let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["pending"], 0);
@@ -1841,6 +1881,32 @@ mod tests {
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM item_sources WHERE source_uid LIKE 'ankiconnect:%'", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
     }
 
+    #[test]
+    fn linking_and_sync_preserve_chosen_source_history_and_lesson_maturity() {
+        let mut conn = database();
+        conn.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, lesson, created_at) VALUES ('old-1', 'ねこ', 'cat', 'cat', 'ねこ|cat', 'L1', 0)", []).unwrap();
+        conn.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old-1'), (1, 'other')", []).unwrap();
+        conn.execute("INSERT INTO anki_source_choices (item_id, source_uid) VALUES (1, 'other')", []).unwrap();
+        conn.execute("INSERT INTO srs_state (item_id, reps, interval_minutes, max_interval_minutes) VALUES (1, 8, 30240, 30240)", []).unwrap();
+        conn.execute("INSERT INTO review_log (item_id, shown_at, result, direction) VALUES (1, 1, 1, 'jp_to_es')", []).unwrap();
+        let (url, server) = fake_anki(snapshot_responses());
+        let snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), ..Default::default() } }], ..Default::default() };
+        let inspection = inspect(&conn, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&conn, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        let choices = vec![ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old-1".into() }];
+        replace_imported(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        let selection = load_selection(&conn).unwrap().unwrap();
+        assert_eq!(synchronize(&mut conn, &selection, &snapshot).unwrap().conflicts_pending, 0);
+        assert_eq!(chosen_source(&conn, 1).unwrap().as_deref(), Some("other"));
+        assert_eq!(db::item_by_id(&conn, 1).unwrap().meaning, "cat");
+        assert_eq!(conn.query_row("SELECT reps FROM srs_state WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 8);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM review_log WHERE item_id = 1", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        let stats = db::stats(&conn, false, 30, 80, 10).unwrap();
+        let lesson = stats.lessons.iter().find(|lesson| lesson.lesson == "L1").unwrap();
+        assert_eq!((lesson.total, lesson.mature_count, lesson.dominance_percent, lesson.is_dominated), (1, 1, 100.0, true));
+    }
     #[test]
     fn replacement_keeps_progress_when_the_note_is_already_connected() {
         let mut conn = database();
