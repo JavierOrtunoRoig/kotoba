@@ -1,6 +1,6 @@
 //! Read-only snapshots and conservative initial imports from AnkiConnect.
 use crate::{
-    db, import, media,
+    anki_projection::{project, ProjectedWord}, db, import, media,
     models::{FieldMapping, ImportInspection, ImportMapping, ImportSummary, NoteTypeInfo},
     text,
 };
@@ -146,24 +146,11 @@ pub fn replace_imported(
                 let mid = snapshot.model_ids.get(&note.model).context("Unknown note type")?;
                 let map = &mapping.note_types.iter().find(|kind| kind.mid == *mid).context("Missing mapping")?.mapping;
                 let (_, values) = ordered_fields(note)?;
-                let clean = |index: Option<usize>| -> String {
-                    index.and_then(|i| values.get(i)).map(|v| text::clean_display(&import::reveal_cloze(v))).unwrap_or_default()
-                };
-                let kanji = clean(map.kanji);
-                let reading = { let value = clean(map.reading); if value.is_empty() { kanji.clone() } else { value } };
-                let meaning = clean(map.meaning);
-                let meaning_plain = text::normalize_key(&meaning);
-                let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
+                let actual_deck = snapshot.decks.get(&note.id).context("Missing card deck")?;
+                let ProjectedWord { kanji, reading, meaning, meaning_plain, gloss, lesson, category, tags, is_pattern, irregular, dedup_key } = project(&values, map, &note.tags, actual_deck);
                 let collision: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![dedup_key, candidate.item_id], |r| r.get(0))?;
                 if collision { bail!("The connected word conflicts with another word; review the replacement"); }
-                let (mut lesson, mut category) = import::parse_deck(&snapshot.decks.get(&note.id).context("Missing card deck")?.replace("::", "\u{1f}"));
-                let mapped_lesson = clean(map.lesson); if !mapped_lesson.is_empty() { lesson = mapped_lesson; }
-                let mapped_category = clean(map.category); if !mapped_category.is_empty() { category = mapped_category; }
-                let mut tags = note.tags.clone();
-                for tag in clean(map.tags).split_whitespace() { if !tags.iter().any(|existing| existing == tag) { tags.push(tag.into()); } }
-                let gloss = clean(map.gloss);
-                let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
-                conn.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags.join(" "), is_pattern, irregular, dedup_key, candidate.item_id])?;
+                conn.execute("UPDATE items SET kanji = ?1, reading = ?2, meaning = ?3, meaning_plain = ?4, kanji_gloss = ?5, lesson = ?6, category = ?7, tags = ?8, is_pattern = ?9, irregular = ?10, dedup_key = ?11 WHERE id = ?12", params![(!kanji.is_empty()).then_some(kanji.as_str()), reading, meaning, meaning_plain, (!gloss.is_empty() && gloss != meaning).then_some(gloss.as_str()), lesson, category, tags, is_pattern, irregular, dedup_key, candidate.item_id])?;
             }
             if choice.note_id < 0 { continue; }
             if existing.is_none() {
@@ -223,13 +210,17 @@ pub fn preview_replacement(conn: &Connection, profile: &str, deck: &str, snapsho
             let value = fields.get(index.context("Reading and meaning are required")?).context("Invalid field mapping")?;
             Ok(text::clean_display(&import::reveal_cloze(value)))
         };
-        let mut reading = field(map.reading)?;
-        if reading.is_empty() {
-            if let Some(index) = map.kanji { reading = field(Some(index))?; }
+        // Preserve preview's strict mapping validation before projecting the note.
+        let preview_reading = field(map.reading)?;
+        if preview_reading.is_empty() {
+            if let Some(index) = map.kanji { field(Some(index))?; }
         }
-        let meaning = field(map.meaning)?;
+        field(map.meaning)?;
+        let word = project(&fields, map, &note.tags, snapshot.decks.get(&note.id).map(String::as_str).unwrap_or(""));
+        let reading = word.reading;
+        let meaning = word.meaning;
         if reading.is_empty() || meaning.is_empty() { continue; }
-        let key = format!("{}|{}", text::normalize_key(&reading), text::normalize_key(&meaning));
+        let key = word.dedup_key;
         let uid = match map.uid { Some(index) => fields.get(index).context("Invalid field mapping")?.trim(), None => "" };
         // File imports without an explicit UID use the exported deck name and Anki note ID.
         let deck_name = snapshot.decks.get(&note.id).context("Missing card deck")?.replace("::", "\u{1f}");
@@ -1027,45 +1018,12 @@ pub fn synchronize(
             continue;
         };
         let map = &kind.mapping;
-        let get = |index: Option<usize>| {
-            index
-                .and_then(|i| values.get(i))
-                .map(String::as_str)
-                .unwrap_or("")
-        };
-        let clean = |value: &str| text::clean_display(&import::reveal_cloze(value));
-        let kanji = clean(get(map.kanji));
-        let mut reading = clean(get(map.reading));
-        if reading.is_empty() {
-            reading = kanji.clone();
-        }
-        let meaning = clean(get(map.meaning));
+        let ProjectedWord { kanji, reading, meaning, meaning_plain, gloss, lesson, category, tags, is_pattern, irregular, dedup_key } = project(&values, map, &note.tags, snapshot.decks.get(&note.id).map(String::as_str).unwrap_or(""));
         if reading.is_empty() || meaning.is_empty() {
             summary.pending += 1;
             continue;
         }
-        let actual_deck = snapshot.decks.get(&note.id).context("Missing card deck")?;
-        let (mut lesson, mut category) = import::parse_deck(&actual_deck.replace("::", "\u{1f}"));
-        let mapped_lesson = clean(get(map.lesson));
-        if !mapped_lesson.is_empty() {
-            lesson = mapped_lesson;
-        }
-        let mapped_category = clean(get(map.category));
-        if !mapped_category.is_empty() {
-            category = mapped_category;
-        }
-        let mapped_tags = clean(get(map.tags));
-        let mut tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
-        for tag in mapped_tags.split_whitespace() {
-            if !tags.contains(&tag) {
-                tags.push(tag);
-            }
-        }
-        let tags = tags.join(" ");
-        let gloss = clean(get(map.gloss));
-        let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
-        let meaning_plain = text::normalize_key(&meaning);
-        let dedup_key = format!("{}|{}", text::normalize_key(&reading), meaning_plain);
+        snapshot.decks.get(&note.id).context("Missing card deck")?;
         if matches!(snapshot.audio.get(&note.id), Some(AudioResult::Missing)) { summary.pending += 1; summary.audio_pending += 1; }
         let mut content = SourceContent { kanji: (!kanji.is_empty()).then_some(kanji), reading: reading.clone(), meaning: meaning.clone(), gloss: (!gloss.is_empty() && gloss != meaning).then_some(gloss), lesson: lesson.clone(), category: category.clone(), tags: tags.clone(), audio_file: None };
         let matching = if existing.is_none() {
@@ -1289,28 +1247,11 @@ pub fn import(
             .ok_or_else(|| anyhow!("Missing mapping"))?
             .mapping;
         let (_, values) = ordered_fields(note)?;
-        let get = |index: Option<usize>| {
-            index
-                .and_then(|i| values.get(i))
-                .map(String::as_str)
-                .unwrap_or("")
-        };
-        let clean = |value: &str| text::clean_display(&import::reveal_cloze(value));
-        let kanji = clean(get(map.kanji));
-        let mut reading = clean(get(map.reading));
-        if reading.is_empty() {
-            reading = kanji.clone();
-        }
-        let meaning = clean(get(map.meaning));
+        let ProjectedWord { kanji, reading, meaning, meaning_plain, gloss, lesson, category, tags, is_pattern, irregular, dedup_key } = project(&values, map, &note.tags, snapshot.decks.get(&note.id).map(String::as_str).unwrap_or(""));
         if reading.is_empty() || meaning.is_empty() {
             invalid_notes += 1;
             continue;
         }
-        let dedup_key = format!(
-            "{}|{}",
-            text::normalize_key(&reading),
-            text::normalize_key(&meaning)
-        );
         let source_uid = format!("ankiconnect:{}:{}", profile, note.id);
         let reading_key = text::normalize_key(&reading);
         let kanji_key = text::normalize_key(&kanji);
@@ -1325,27 +1266,7 @@ pub fn import(
             summary.items_merged += 1;
             continue;
         }
-        let actual_deck = snapshot.decks.get(&note.id).context("Missing card deck")?;
-        let (mut lesson, mut category) = import::parse_deck(&actual_deck.replace("::", "\u{1f}"));
-        let mapped_lesson = clean(get(map.lesson));
-        if !mapped_lesson.is_empty() {
-            lesson = mapped_lesson;
-        }
-        let mapped_category = clean(get(map.category));
-        if !mapped_category.is_empty() {
-            category = mapped_category;
-        }
-        let mapped_tags = clean(get(map.tags));
-        let mut tags: Vec<&str> = note.tags.iter().map(String::as_str).collect();
-        for tag in mapped_tags.split_whitespace() {
-            if !tags.contains(&tag) {
-                tags.push(tag);
-            }
-        }
-        let tags = tags.join(" ");
-        let gloss = clean(get(map.gloss));
-        let (is_pattern, irregular) = import::classify_word(&reading, &meaning);
-        let meaning_plain = text::normalize_key(&meaning);
+        snapshot.decks.get(&note.id).context("Missing card deck")?;
         let audio = match snapshot.audio.get(&note.id) {
             Some(AudioResult::Ready(filename, is_new)) => {
                 if *is_new { summary.audio_extracted += 1; } else { summary.audio_reused += 1; }
@@ -1485,6 +1406,46 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         db::migrate(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn mapped_note_agrees_across_import_sync_preview_and_confirmation() {
+        let (url, server) = fake_anki(snapshot_responses());
+        let mut snapshot = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        snapshot.notes.retain(|note| note.id == 201);
+        let note = &mut snapshot.notes[0];
+        note.fields.get_mut("Front").unwrap().value = "".into();
+        note.fields.get_mut("Back").unwrap().value = "<i>Cat</i>".into();
+        for (name, value, order) in [("Kanji", "<b>{{c1::neko::hint}}</b>", 2), ("Gloss", "feline", 3), ("Lesson", "L03", 4), ("Category", "Nouns", 5), ("ExtraTags", "animal new", 6)] {
+            note.fields.insert(name.into(), Field { value: value.into(), order });
+        }
+        let mapping = ImportMapping { note_types: vec![crate::models::NoteTypeMapping { mid: 123, mapping: FieldMapping { reading: Some(0), meaning: Some(1), kanji: Some(2), gloss: Some(3), lesson: Some(4), category: Some(5), tags: Some(6), ..Default::default() } }], ..Default::default() };
+        let mut imported = database();
+        let inspection = inspect(&imported, "Japanese", "Japanese", &snapshot).unwrap();
+        import(&mut imported, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
+        let row = |conn: &Connection| conn.query_row("SELECT reading, meaning, lesson, category, tags, dedup_key, kanji, kanji_gloss, meaning_plain, is_pattern, irregular FROM items WHERE id = 1", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, String>(8)?, r.get::<_, bool>(9)?, r.get::<_, bool>(10)?))).unwrap();
+        let expected = row(&imported);
+        assert_eq!(expected.0, "neko");
+        assert_eq!(expected.1, "Cat");
+        assert_eq!(expected.5, "neko|cat");
+        let selection = load_selection(&imported).unwrap().unwrap();
+        snapshot.notes[0].fields.get_mut("Back").unwrap().value = "different".into();
+        synchronize(&mut imported, &selection, &snapshot).unwrap();
+        assert_eq!(row(&imported).1, "different");
+        snapshot.notes[0].fields.get_mut("Back").unwrap().value = "<i>Cat</i>".into();
+        synchronize(&mut imported, &selection, &snapshot).unwrap();
+        assert_eq!(row(&imported), expected);
+
+        let mut linked = database();
+        linked.execute("INSERT INTO items (source_uid, reading, meaning, meaning_plain, dedup_key, created_at) VALUES ('old', 'neko', 'old', 'old', 'neko|old', 0)", []).unwrap();
+        linked.execute("INSERT INTO item_sources (item_id, source_uid) VALUES (1, 'old')", []).unwrap();
+        let inspection = inspect(&linked, "Japanese", "Japanese", &snapshot).unwrap();
+        let preview = preview_replacement(&linked, "Japanese", "Japanese", &snapshot, &mapping).unwrap();
+        assert_eq!((&preview[0].reading, &preview[0].meaning), (&expected.0, &expected.1));
+        let choices = [ReplacementChoice { note_id: 201, item_id: 1, source_uid: "old".into() }];
+        replace_imported(&mut linked, "Japanese", "Japanese", &snapshot, &inspection, &mapping, &preview, &choices).unwrap();
+        assert_eq!(row(&linked), expected);
     }
 
     #[test]
