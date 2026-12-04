@@ -33,7 +33,25 @@ try {
   let ankiUnavailable = false;
   let mediaUnavailable = false;
   let ankiMode = 'normal';
+  let holdNextSnapshot = false;
+  let finishSnapshot;
   fakeAnki = createHttpServer((request, response) => {
+    if (request.url === '/hold-snapshot') {
+      holdNextSnapshot = true;
+      response.end();
+      return;
+    }
+    if (request.url === '/snapshot-held') {
+      response.end(finishSnapshot ? 'yes' : 'no');
+      return;
+    }
+    if (request.url === '/release-snapshot') {
+      holdNextSnapshot = false;
+      finishSnapshot?.();
+      finishSnapshot = undefined;
+      response.end();
+      return;
+    }
     if (request.url === '/media-fail' || request.url === '/media-ok') {
       mediaUnavailable = request.url === '/media-fail';
       response.end('ok');
@@ -95,8 +113,17 @@ try {
       if (ankiMode === 'collision') {
         results.notesInfo[2].fields = { ...results.notesInfo[2].fields, Front: { value: 'ねこ', order: 0 }, Back: { value: 'cat', order: 1 } };
       }
-      response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));
+      const send = () => {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify(action in results ? { result: results[action], error: null } : { result: null, error: `Unexpected action: ${action}` }));
+      };
+      if (holdNextSnapshot && action === 'findCards') {
+        holdNextSnapshot = false;
+        finishSnapshot = send;
+        response.once('close', () => { finishSnapshot = undefined; });
+        return;
+      }
+      send();
     });
   });
   await new Promise((resolveListen, reject) => fakeAnki.once('error', reject).listen(0, '127.0.0.1', resolveListen));

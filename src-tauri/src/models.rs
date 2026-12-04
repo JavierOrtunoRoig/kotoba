@@ -356,7 +356,7 @@ pub struct ImportProgress {
 }
 
 /// Column/field indices that feed each kotoba datum.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldMapping {
     pub reading: Option<usize>,
     pub kanji: Option<usize>,

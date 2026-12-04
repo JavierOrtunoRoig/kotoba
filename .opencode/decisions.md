@@ -374,3 +374,19 @@ kept. The migration fills `max_interval_minutes` with the current interval, so a
 before this change will show as learning until its next failure. Progress, Settings and the
 statistics queries change; the popup and practice do not show the state. This supersedes D-027's
 per-lesson mastery definition.
+
+## D-037 — Validate AnkiConnect writes before applying a remote snapshot
+
+**Context:** manual and scheduled sync, mapping review, import, and linking fetch data while
+Practice and Progress read the same local library. A response can arrive after the settings change.
+
+**Decision:** one coordinator excludes overlapping AnkiConnect operations. It captures the saved
+selection and a revision while holding the SQLite mutex, releases the mutex for remote reads, and
+revalidates both before applying the response. Settings updates that toggle AnkiConnect and library
+clears advance the revision under the same mutex. Restore acquires the operation guard before
+replacing the library.
+
+**Consequences:** Practice and Progress remain available during network requests. Sync commits its
+library changes and outcome together, then a successful scheduled run emits the refresh event.
+A failed mapping fetch keeps the previous pending summary so its review and audio actions remain
+visible.
