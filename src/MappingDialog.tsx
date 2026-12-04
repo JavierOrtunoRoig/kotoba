@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
@@ -16,6 +16,7 @@ type Props = {
   busy?: boolean;
   reviewing?: boolean;
   error?: string | null;
+  returnFocus?: HTMLElement | null;
   onCancel: () => void;
   onImport: (mapping: ImportMapping) => void | Promise<void>;
 };
@@ -152,10 +153,18 @@ export default function MappingDialog({
   busy = false,
   reviewing = false,
   error,
+  returnFocus,
   onCancel,
   onImport,
 }: Props) {
   const t = useT(language);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const pickerOpen = useRef(false);
+  useEffect(() => {
+    const previous = returnFocus ?? document.activeElement as HTMLElement | null;
+    dialogRef.current?.querySelector<HTMLElement>("select, button")?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, []);
   const [txtMapping, setTxtMapping] = useState<FieldMapping>(() =>
     withDefaults(inspection.suggested),
   );
@@ -197,20 +206,45 @@ export default function MappingDialog({
       };
 
   async function pickMediaFolder() {
+    pickerOpen.current = true;
     try {
       const selected = await open({ directory: true, multiple: false });
       if (typeof selected === "string") setMediaFolder(selected);
     } catch {
       // Canceling the dialog is not an error.
+    } finally {
+      pickerOpen.current = false;
     }
   }
 
   return createPortal(
     <div
+      ref={dialogRef}
       className="mapping-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={t("Mapear campos")}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !pickerOpen.current) {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+        if (event.key !== "Tab") return;
+        const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ));
+        const first = elements[0];
+        const last = elements[elements.length - 1];
+        if (!first || !last) return;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
     >
       <div className="mapping-card">
         <header className="mapping-top">

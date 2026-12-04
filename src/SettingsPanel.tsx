@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ask, open, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -65,6 +65,7 @@ function Toggle({
 }
 
 export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
+  const mappingTrigger = useRef<HTMLElement | null>(null);
   const [settings, setSettings] = useState<Settings>(boot.settings);
   const [connection, setConnection] = useState<string | null>(null);
   const [checkingConnection, setCheckingConnection] = useState(false);
@@ -573,7 +574,8 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         </p>}
         {!!ankiLastResult?.summary?.pending && <p className="muted small">{t("Hay notas pendientes. Revisa los mapeos y los conflictos antes de sincronizar de nuevo.")}</p>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
-        {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => {
+        {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={(event) => {
+          mappingTrigger.current = event.currentTarget;
           setBusy(true);
           setAnkiMessage("");
           void api.inspectAnkiMappings().then((result) => { setReviewingAnkiMappings(true); setAnkiInspection(true); setInspection(result); }).catch((error) => setAnkiMessage(String(error))).finally(() => setBusy(false));
@@ -629,7 +631,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
             <option value="">{t("Selecciona un mazo")}</option>
             {ankiDecks.map((deck) => <option key={deck} value={deck}>{deck}</option>)}
           </select>
-          <button type="button" disabled={!ankiDeck || busy || !!replacement} onClick={() => void inspectAnki()}>{t("Revisar mapeo e importar")}</button>
+          <button type="button" disabled={!ankiDeck || busy || !!replacement} onClick={(event) => { mappingTrigger.current = event.currentTarget; void inspectAnki(); }}>{t("Revisar mapeo e importar")}</button>
         </div>}
         {replacement && <div role="group" aria-label={t("Revisar reemplazo del mazo")}>
           <h3>{t("Revisar reemplazo del mazo")}</h3>
@@ -1239,7 +1241,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           <button
             type="button"
             className="ghost"
-            onClick={() => void reimport()}
+            onClick={(event) => { mappingTrigger.current = event.currentTarget; void reimport(); }}
             disabled={busy}
           >
             <IconImport size={16} />
@@ -1339,6 +1341,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
 
       {inspection && (
         <MappingDialog
+          returnFocus={mappingTrigger.current}
           inspection={inspection}
           language={settings.language}
           busy={busy}

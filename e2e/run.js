@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -108,16 +108,32 @@ try {
       server.close((error) => error ? reject(error) : resolvePort(selected));
     });
   });
+  const debugPort = await new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const selected = server.address().port;
+      server.close((error) => error ? reject(error) : resolvePort(selected));
+    });
+  });
   const env = { ...process.env, CARGO_TARGET_DIR: target, KOTOBA_E2E_TARGET: target };
-  await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
+  const e2eConfig = JSON.parse(readFileSync('src-tauri/tauri.e2e.conf.json', 'utf8').replace(/^\uFEFF/, ''));
+  e2eConfig.app.windows[0].additionalBrowserArgs = `--remote-debugging-port=${debugPort} --remote-allow-origins=*`;
+  const generatedConfig = join(profile, 'tauri.e2e.conf.json');
+  writeFileSync(generatedConfig, JSON.stringify(e2eConfig));
+  await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', generatedConfig], { ...env, VITE_KOTOBA_E2E: '1' });
   Object.assign(env, { APPDATA: profile, LOCALAPPDATA: profile, WEBVIEW2_USER_DATA_FOLDER: join(profile, 'webview'), KOTOBA_E2E_PROFILE: profile, KOTOBA_E2E_PORT: String(port), KOTOBA_E2E_ANKI_URL: `http://127.0.0.1:${fakeAnki.address().port}` });
   for (const phase of ['anki-first', 'import', 'history', 'restore', 'anki', 'widget']) {
+    // Widget windows must share WebView2 options with the main window. Rebuild
+    // without the import-only debugging argument before testing the widget.
+    if (phase === 'widget') await run(['run', 'tauri', '--', 'build', '--debug', '--no-bundle', '--features', 'tauri-plugin-wdio-webdriver,tauri-plugin-wdio', '--config', 'src-tauri/tauri.e2e.conf.json'], { ...env, VITE_KOTOBA_E2E: '1' });
     console.log(`\nDesktop E2E phase: ${phase}`);
     const firstProfile = join(profile, phase === 'widget' ? 'widget' : phase === 'restore' ? 'restore' : 'first-run');
     if (phase === 'anki-first' || phase === 'widget' || phase === 'restore') mkdirSync(firstProfile, { recursive: true });
     const phaseEnv = phase === 'anki-first' || phase === 'widget' || phase === 'restore'
       ? { ...env, APPDATA: firstProfile, LOCALAPPDATA: firstProfile, KOTOBA_E2E_PROFILE: firstProfile, WEBVIEW2_USER_DATA_FOLDER: join(firstProfile, 'webview') }
-      : env;
+      : { ...env };
+    if (phase === 'import') phaseEnv.KOTOBA_E2E_DEBUG_PORT = String(debugPort);
     if (phase === 'restore') {
       const backup = readdirSync(profile).find((name) => name.startsWith('kotoba-backup-'));
       if (!backup) throw new Error('Review phase did not create a backup');
