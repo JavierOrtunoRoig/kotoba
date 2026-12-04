@@ -9,11 +9,20 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 const inspection = { kind: 'txt', deck_name: 'Deck', total_notes: 1, columns: ['Front', 'Back'], sample: [], suggested: null, note_types: [], media_folder: null };
 
-function Harness({ onImport = () => {} }) {
+function Harness({ onImport = () => {}, busy = false }) {
   const [trigger, setTrigger] = useState(null);
   return <><button onClick={event => setTrigger(event.currentTarget)}>Open mapping</button>
-    {trigger && <MappingDialog inspection={inspection} language="es" returnFocus={trigger} onCancel={() => setTrigger(null)} onImport={onImport} />}</>;
+    {trigger && <MappingDialog inspection={inspection} language="es" busy={busy} returnFocus={trigger} onCancel={() => setTrigger(null)} onImport={onImport} />}</>;
 }
+
+it('allows Escape whenever Cancel is available, including while busy', () => {
+  render(<Harness busy />);
+  const trigger = screen.getByText('Open mapping');
+  fireEvent.click(trigger);
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
 
 it('enters the dialog, traps tab at both ends, and restores focus on Escape', () => {
   render(<Harness />);

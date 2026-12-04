@@ -1,10 +1,11 @@
 # Project status
 
-- **Mapping keyboard support (#66, in progress):** the mapping dialog moves focus inside,
+- **Mapping keyboard support (#66):** the mapping dialog moves focus inside,
   wraps Tab at its boundaries, cancels on Escape and restores the opening control.
   Automated interface tests cover focus, cancellation, picker protection and valid mapping.
-  A Windows WebView2 test checks tab order, Escape, field selection and confirmation;
-  native picker verification remains pending.
+  A Windows WebView2 test checks tab order, Escape, field selection and confirmation.
+  Manual Windows verification confirmed that Escape closes the folder picker first,
+  then cancels mapping and returns focus to Reimport deck.
 
 - **Scheduled AnkiConnect refresh (#65):** successful automatic synchronizations refresh
   sidebar availability and retry idle Practice. A displayed question, draft and feedback

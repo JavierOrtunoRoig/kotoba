@@ -225,7 +225,7 @@ export default function MappingDialog({
       aria-modal="true"
       aria-label={t("Mapear campos")}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !pickerOpen.current && !busy) {
+        if (event.key === "Escape" && !pickerOpen.current) {
           event.preventDefault();
           event.stopPropagation();
           onCancel();
