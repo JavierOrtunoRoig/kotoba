@@ -357,6 +357,12 @@ fn get_stats(state: State<AppState>) -> Result<Stats, String> {
 }
 
 #[tauri::command]
+fn activate_sample(state: State<AppState>) -> Result<(), String> {
+    let mut conn = state.db.lock().map_err(to_err)?;
+    sample::activate(&mut conn).map_err(to_err)
+}
+
+#[tauri::command]
 fn import_deck(
     app: tauri::AppHandle,
     state: State<AppState>,
@@ -1202,6 +1208,7 @@ pub fn run() {
             set_ankiconnect_decks,
             update_settings,
             get_stats,
+            activate_sample,
             import_deck,
             inspect_import,
             next_challenge,
@@ -1597,3 +1604,5 @@ mod tests {
         assert_eq!(fs::read(target.join("x.mp3")).unwrap(), b"audio");
     }
 }
+
+mod sample;
