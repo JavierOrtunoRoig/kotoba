@@ -9,6 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const SETTINGS_CHANGED: &str = "AnkiConnect settings changed; try again";
 const LAST_RESULT: &str = "ankiconnect_last_result";
 
+enum ConnectedWrite<'a> {
+    Sync(Option<Vec<String>>),
+    MappingReview(&'a ImportInspection, &'a ImportMapping),
+}
+
 #[derive(Default)]
 pub(crate) struct Operations {
     busy: AtomicBool,
@@ -77,7 +82,7 @@ impl Operations {
         decks: Option<Vec<String>>,
         fetch: impl FnOnce(&Selection) -> anyhow::Result<Snapshot>,
     ) -> Result<SyncSummary, String> {
-        self.connected_write(database, decks, fetch, ankideck::synchronize)
+        self.connected_write(database, ConnectedWrite::Sync(decks), fetch)
     }
 
     pub(crate) fn review_mappings(
@@ -87,48 +92,85 @@ impl Operations {
         mapping: &ImportMapping,
         fetch: impl FnOnce(&Selection) -> anyhow::Result<Snapshot>,
     ) -> Result<SyncSummary, String> {
-        self.connected_write(database, None, fetch, |conn, selection, snapshot| {
-            ankideck::review_mappings(conn, selection, snapshot, inspection, mapping)
-        })
+        self.connected_write(
+            database,
+            ConnectedWrite::MappingReview(inspection, mapping),
+            fetch,
+        )
+    }
+
+    pub(crate) fn import(
+        &self,
+        database: &Mutex<Connection>,
+        fetch: impl FnOnce() -> anyhow::Result<Snapshot>,
+        apply: impl FnOnce(&mut Connection, &Snapshot) -> anyhow::Result<ImportSummary>,
+    ) -> Result<ImportSummary, String> {
+        self.with_snapshot(
+            database,
+            |_| Ok(()),
+            |_| fetch(),
+            |conn, (), snapshot| {
+                let summary = apply(conn, &snapshot.map_err(to_err)?).map_err(to_err)?;
+                record_import_audio_pending(conn, &summary)?;
+                Ok(summary)
+            },
+        )
     }
 
     fn connected_write(
         &self,
         database: &Mutex<Connection>,
-        decks: Option<Vec<String>>,
+        write: ConnectedWrite<'_>,
         fetch: impl FnOnce(&Selection) -> anyhow::Result<Snapshot>,
-        apply: impl FnOnce(&mut Connection, &Selection, &Snapshot) -> anyhow::Result<SyncSummary>,
     ) -> Result<SyncSummary, String> {
-        let changing_selection = decks.is_some();
         self.with_snapshot(
             database,
             |original| {
                 let mut selection = original.cloned().ok_or("No connected deck")?;
-                if let Some(decks) = decks {
+                if let ConnectedWrite::Sync(Some(decks)) = &write {
                     let known = selection.known_decks();
                     if decks.iter().any(|deck| !known.contains(deck)) {
                         return Err("Import and map new decks before selecting them".into());
                     }
                     selection.known_decks = Some(known);
-                    selection.decks = Some(decks);
+                    selection.decks = Some(decks.clone());
                 }
                 Ok(selection)
             },
             fetch,
             |conn, selection, snapshot| match snapshot {
                 Ok(snapshot) => {
-                    let summary = apply(conn, selection, &snapshot).map_err(to_err)?;
-                    record_attempt(conn, json!({ "summary": summary }));
+                    let tx = conn.transaction().map_err(to_err)?;
+                    let summary = match &write {
+                        ConnectedWrite::Sync(_) => {
+                            ankideck::apply_snapshot(&tx, selection, &snapshot)
+                        }
+                        ConnectedWrite::MappingReview(inspection, mapping) => {
+                            ankideck::apply_mapping_review(
+                                &tx, selection, &snapshot, inspection, mapping,
+                            )
+                        }
+                    }
+                    .map_err(to_err)?;
+                    save_result(&tx, json!({ "summary": summary })).map_err(to_err)?;
+                    tx.commit().map_err(to_err)?;
                     Ok(summary)
                 }
                 Err(error) => {
                     let message = to_err(error);
-                    if changing_selection && message.starts_with("Cannot reach AnkiConnect") {
-                        let summary = ankideck::select_offline(conn, selection).map_err(to_err)?;
-                        record_attempt(conn, json!({ "error": message }));
+                    if matches!(write, ConnectedWrite::Sync(Some(_)))
+                        && message.starts_with("Cannot reach AnkiConnect")
+                    {
+                        let tx = conn.transaction().map_err(to_err)?;
+                        let summary =
+                            ankideck::apply_offline_selection(&tx, selection).map_err(to_err)?;
+                        save_result(&tx, json!({ "error": message })).map_err(to_err)?;
+                        tx.commit().map_err(to_err)?;
                         return Ok(summary);
                     }
-                    record_attempt(conn, json!({ "error": message }));
+                    if matches!(write, ConnectedWrite::Sync(_)) {
+                        save_result(conn, json!({ "error": message })).map_err(to_err)?;
+                    }
                     Err(message)
                 }
             },
@@ -146,12 +188,6 @@ fn save_result(conn: &Connection, mut result: Value) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn record_attempt(conn: &Connection, result: Value) {
-    if let Err(error) = save_result(conn, result) {
-        log::warn!("Could not save AnkiConnect sync result: {error}");
-    }
-}
-
 pub(crate) fn last_result(conn: &Connection) -> Result<Option<Value>, String> {
     let value: Option<String> = conn
         .query_row(
@@ -166,10 +202,7 @@ pub(crate) fn last_result(conn: &Connection) -> Result<Option<Value>, String> {
         .transpose()
 }
 
-pub(crate) fn record_import_audio_pending(
-    conn: &Connection,
-    summary: &ImportSummary,
-) -> Result<(), String> {
+fn record_import_audio_pending(conn: &Connection, summary: &ImportSummary) -> Result<(), String> {
     if summary.audio_missing > 0 || summary.audio_conflicts > 0 {
         let conflicts = ankideck::pending_conflict_notes(conn).map_err(to_err)?;
         let collisions = ankideck::list_collisions(conn).map_err(to_err)?.len() as i64;

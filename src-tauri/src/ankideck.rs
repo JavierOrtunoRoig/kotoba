@@ -614,15 +614,14 @@ fn save_membership(conn: &Connection, updates: &BTreeMap<String, BTreeSet<i64>>)
     Ok(())
 }
 
-pub fn select_offline(conn: &mut Connection, selection: &Selection) -> Result<SyncSummary> {
-    let membership = load_membership(conn)?;
+pub(crate) fn apply_offline_selection(tx: &rusqlite::Transaction<'_>, selection: &Selection) -> Result<SyncSummary> {
+    let membership = load_membership(tx)?;
     if selection.known_decks().iter().any(|deck| !membership.contains_key(deck)) {
         bail!("Connect to Anki once to update deck membership before changing selections offline");
     }
     let selected = selection.selected_decks();
     let active: BTreeSet<i64> = selected.iter().flat_map(|deck| membership.get(deck).into_iter().flatten().copied()).collect();
     let known: BTreeSet<i64> = membership.values().flatten().copied().collect();
-    let tx = conn.transaction()?;
     let mut summary = SyncSummary::default();
     for id in known {
         let uid = format!("ankiconnect:{}:{}", selection.profile, id);
@@ -633,6 +632,13 @@ pub fn select_offline(conn: &mut Connection, selection: &Selection) -> Result<Sy
         }
     }
     tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
+    Ok(summary)
+}
+
+#[cfg(test)]
+fn select_offline(conn: &mut Connection, selection: &Selection) -> Result<SyncSummary> {
+    let tx = conn.transaction()?;
+    let summary = apply_offline_selection(&tx, selection)?;
     tx.commit()?;
     Ok(summary)
 }
@@ -960,17 +966,16 @@ fn refresh_pending_conflicts(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn synchronize(
-    conn: &mut Connection,
+pub(crate) fn apply_snapshot(
+    tx: &rusqlite::Transaction<'_>,
     selection: &Selection,
     snapshot: &Snapshot,
 ) -> Result<SyncSummary> {
     let mut summary = SyncSummary::default();
     let mut updated_items = BTreeSet::new();
     let mut new_items = BTreeSet::new();
-    let tx = conn.transaction()?;
     tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![CONFIG_KEY, serde_json::to_string(selection)?])?;
-    save_membership(&tx, &snapshot.membership)?;
+    save_membership(tx, &snapshot.membership)?;
     let prefix = format!("ankiconnect:{}:", selection.profile);
     let seen: BTreeSet<String> = snapshot
         .notes
@@ -997,7 +1002,7 @@ pub fn synchronize(
         tx.execute("DELETE FROM retired_sources WHERE source_uid = ?1 AND EXISTS (SELECT 1 FROM item_sources WHERE source_uid = ?1)", [uid])?;
     }
     let mut touched = BTreeSet::new();
-    let mut keys = source_key_index(&tx)?;
+    let mut keys = source_key_index(tx)?;
     for note in &snapshot.notes {
         let uid = format!("{prefix}{}", note.id);
         let existing: Option<i64> = tx
@@ -1039,13 +1044,13 @@ pub fn synchronize(
         let id = if let Some(id) = existing {
             id
         } else if let Some(id) = matching {
-            seed_source_content(&tx, id)?;
+            seed_source_content(tx, id)?;
             tx.execute("INSERT OR IGNORE INTO item_sources (item_id, source_uid, lesson, category) VALUES (?1, ?2, ?3, ?4)", params![id, uid, lesson, category])?;
             summary.added += 1;
             id
         } else {
             let item = db::NewItem { source_uid: &uid, kanji: content.kanji.as_deref(), reading: &reading, meaning: &meaning, meaning_plain: &meaning_plain, kanji_gloss: content.gloss.as_deref(), audio_file: None, lesson: &lesson, category: &category, tags: &tags, is_pattern, irregular, dedup_key: &dedup_key };
-            match db::insert_item(&tx, &item)? {
+            match db::insert_item(tx, &item)? {
                 outcome @ (db::InsertOutcome::Inserted | db::InsertOutcome::Merged) => {
                     summary.added += 1;
                     let id: i64 = tx.query_row("SELECT item_id FROM item_sources WHERE source_uid = ?1", [&uid], |row| row.get(0))?;
@@ -1055,7 +1060,7 @@ pub fn synchronize(
             }
             tx.query_row("SELECT item_id FROM item_sources WHERE source_uid = ?1", [&uid], |r| r.get(0))?
         };
-        seed_source_content(&tx, id)?;
+        seed_source_content(tx, id)?;
         let previous_content: Option<String> = tx.query_row("SELECT content FROM anki_source_content WHERE item_id = ?1 AND source_uid = ?2", params![id, uid], |r| r.get(0)).optional()?;
         let previous_audio = previous_content.as_deref().map(serde_json::from_str::<SourceContent>).transpose()?.and_then(|old| old.audio_file);
         content.audio_file = match snapshot.audio.get(&note.id) {
@@ -1073,8 +1078,8 @@ pub fn synchronize(
         touched.insert(id);
     }
     for id in touched {
-        let sources = sources_for_item(&tx, id)?;
-        let choice = chosen_source(&tx, id)?;
+        let sources = sources_for_item(tx, id)?;
+        let choice = chosen_source(tx, id)?;
         let selected = match choice.as_ref() {
             Some(uid) => sources.iter().find(|source| &source.source_uid == uid),
             None if !sources.is_empty() && sources.iter().all(|source| source.content == sources[0].content) => sources.first(),
@@ -1084,15 +1089,22 @@ pub fn synchronize(
             let key = format!("{}|{}", text::normalize_key(&source.content.reading), text::normalize_key(&source.content.meaning));
             let collision: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM items WHERE dedup_key = ?1 AND id <> ?2)", params![key, id], |r| r.get(0))?;
             if !collision {
-                if apply_source_content(&tx, id, &source.content)? > 0 && !new_items.contains(&id) { updated_items.insert(id); }
+                if apply_source_content(tx, id, &source.content)? > 0 && !new_items.contains(&id) { updated_items.insert(id); }
             }
         }
     }
     summary.updated = updated_items.len() as i64;
-    summary.conflicts_pending = pending_conflict_notes(&tx)?;
-    summary.collisions_pending = list_collisions(&tx)?.len() as i64;
-    summary.audio_conflicts = pending_audio_conflicts(&tx)?;
+    summary.conflicts_pending = pending_conflict_notes(tx)?;
+    summary.collisions_pending = list_collisions(tx)?.len() as i64;
+    summary.audio_conflicts = pending_audio_conflicts(tx)?;
     summary.pending += summary.conflicts_pending + summary.collisions_pending;
+    Ok(summary)
+}
+
+#[cfg(test)]
+fn synchronize(conn: &mut Connection, selection: &Selection, snapshot: &Snapshot) -> Result<SyncSummary> {
+    let tx = conn.transaction()?;
+    let summary = apply_snapshot(&tx, selection, snapshot)?;
     tx.commit()?;
     Ok(summary)
 }
@@ -1123,7 +1135,7 @@ pub fn inspect(
     inspect_snapshot(snapshot, deck, saved.as_ref())
 }
 
-pub fn review_mappings(conn: &mut Connection, selection: &Selection, snapshot: &Snapshot, inspection: &ImportInspection, mapping: &ImportMapping) -> Result<SyncSummary> {
+pub(crate) fn apply_mapping_review(tx: &rusqlite::Transaction<'_>, selection: &Selection, snapshot: &Snapshot, inspection: &ImportInspection, mapping: &ImportMapping) -> Result<SyncSummary> {
     let current = inspect_snapshot(snapshot, &inspection.deck_name, Some(selection))?;
     if current.note_types.len() != inspection.note_types.len() || current.note_types.iter().any(|kind| !inspection.note_types.iter().any(|old| old.mid == kind.mid && old.name == kind.name && old.fields == kind.fields)) {
         bail!("Note types changed since inspection. Inspect again.");
@@ -1138,7 +1150,15 @@ pub fn review_mappings(conn: &mut Connection, selection: &Selection, snapshot: &
         updated.types.retain(|kind| kind.mid != info.mid);
         updated.types.push(SavedType { mid: info.mid, name: info.name.clone(), fields: info.fields.clone(), mapping: map.clone() });
     }
-    synchronize(conn, &updated, snapshot)
+    apply_snapshot(tx, &updated, snapshot)
+}
+
+#[cfg(test)]
+fn review_mappings(conn: &mut Connection, selection: &Selection, snapshot: &Snapshot, inspection: &ImportInspection, mapping: &ImportMapping) -> Result<SyncSummary> {
+    let tx = conn.transaction()?;
+    let summary = apply_mapping_review(&tx, selection, snapshot, inspection, mapping)?;
+    tx.commit()?;
+    Ok(summary)
 }
 
 pub fn import(
@@ -2237,11 +2257,41 @@ mod tests {
         let database = Mutex::new(conn);
         let operations = crate::anki_operations::Operations::default();
         let sync_responses = |result: Value| [vec![json!(6),json!("Japanese")], responses.clone(), vec![json!(6),json!("Japanese"), result, json!(6),json!("Japanese")]].concat();
-        let (url, server) = fake_anki([sync_responses(json!(false)), sync_responses(json!("YXVkaW8="))].concat());
+        let (url, server) = fake_anki([
+            sync_responses(json!(false)),
+            sync_responses(json!("YXVkaW8=")),
+            sync_responses(json!("YXVkaW8=")),
+        ].concat());
         let failed = operations.synchronize(&database, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
         assert_eq!((failed.pending, failed.audio_pending), (2, 2));
         let status = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
         assert_eq!(status["summary"]["audio_pending"], 2);
+
+        let (wrong_profile_url, wrong_profile_server) = fake_anki(vec![json!(6), json!("Other")]);
+        let mapping_error = operations.review_mappings(&database, &inspection, &mapping, |selection| {
+            fetch_selection_at(selection, &wrong_profile_url)
+        });
+        assert!(mapping_error.is_err());
+        wrong_profile_server.join().unwrap();
+        {
+            let conn = database.lock().unwrap();
+            assert_eq!(crate::anki_operations::last_result(&conn).unwrap(), Some(status.clone()));
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER fail_sync_status BEFORE UPDATE ON settings
+                 WHEN NEW.key = 'ankiconnect_last_result'
+                 BEGIN SELECT RAISE(FAIL, 'could not store sync outcome'); END;",
+            ).unwrap();
+        }
+        let persistence_failure = operations.synchronize(&database, None, |selection| {
+            fetch_selection_with_audio_at(selection, media.path(), &url)
+        });
+        assert_eq!(persistence_failure.unwrap_err(), "could not store sync outcome");
+        {
+            let conn = database.lock().unwrap();
+            assert_eq!(crate::anki_operations::last_result(&conn).unwrap(), Some(status));
+            assert!(db::all_items(&conn).unwrap().iter().all(|item| !item.has_audio));
+            conn.execute_batch("DROP TRIGGER fail_sync_status;").unwrap();
+        }
         let recovered = operations.synchronize(&database, None, |selection| fetch_selection_with_audio_at(selection, media.path(), &url)).unwrap();
         assert_eq!((recovered.pending, recovered.audio_pending), (0, 0));
         let requests = server.join().unwrap();
@@ -2253,7 +2303,7 @@ mod tests {
 
     #[test]
     fn initial_import_reports_missing_audio_without_losing_words() {
-        let mut conn = database();
+        let conn = database();
         let media = tempfile::tempdir().unwrap();
         let mut responses = snapshot_responses();
         for note in responses[5].as_array_mut().unwrap() {
@@ -2268,12 +2318,19 @@ mod tests {
         }], ..Default::default() };
         let selection = selection_for_audio("Japanese", "Japanese", &inspection, &mapping);
         client.load_audio(&mut snapshot, &selection, media.path()).unwrap();
-        let summary = import(&mut conn, "Japanese", "Japanese", &snapshot, &inspection, &mapping).unwrap();
+        let mut settings = db::load_settings(&conn).unwrap();
+        settings.ankiconnect_enabled = true;
+        db::save_settings(&conn, &settings).unwrap();
+        let database = std::sync::Mutex::new(conn);
+        let operations = crate::anki_operations::Operations::default();
+        let summary = operations.import(&database, || Ok(snapshot), |conn, snapshot| {
+            import(conn, "Japanese", "Japanese", snapshot, &inspection, &mapping)
+        }).unwrap();
         assert_eq!((summary.items_inserted, summary.audio_missing), (2, 2));
         assert!(summary.warnings.iter().any(|warning| warning == AUDIO_WARNING));
-        crate::anki_operations::record_import_audio_pending(&conn, &summary).unwrap();
-        let status: String = conn.query_row("SELECT value FROM settings WHERE key = 'ankiconnect_last_result'", [], |r| r.get(0)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["summary"]["audio_pending"], 2);
+        let conn = database.lock().unwrap();
+        let status = crate::anki_operations::last_result(&conn).unwrap().unwrap();
+        assert_eq!(status["summary"]["audio_pending"], 2);
         server.join().unwrap();
         assert!(db::next_item(&conn, 0, false, 10, 0).unwrap().is_some());
     }

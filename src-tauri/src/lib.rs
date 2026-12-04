@@ -165,17 +165,14 @@ async fn preview_ankiconnect_replacement(app: tauri::AppHandle, profile: String,
 async fn replace_ankiconnect_import(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping, expected: Vec<ankideck::ReplacementMatch>, choices: Vec<ankideck::ReplacementChoice>) -> Result<ImportSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        state.anki_operations.with_snapshot(
+        state.anki_operations.import(
             &state.db,
-            |_| Ok(()),
-            |_| fetch_anki_import(&state, &profile, &deck, &inspection, &mapping),
-            |conn, (), snapshot| {
-                let summary = ankideck::replace_imported(
-                    conn, &profile, &deck, &snapshot.map_err(to_err)?, &inspection, &mapping,
+            || fetch_anki_import(&state, &profile, &deck, &inspection, &mapping),
+            |conn, snapshot| {
+                ankideck::replace_imported(
+                    conn, &profile, &deck, snapshot, &inspection, &mapping,
                     &expected, &choices,
-                ).map_err(to_err)?;
-                anki_operations::record_import_audio_pending(conn, &summary)?;
-                Ok(summary)
+                )
             },
         )
     }).await.map_err(to_err)?
@@ -185,16 +182,11 @@ async fn replace_ankiconnect_import(app: tauri::AppHandle, profile: String, deck
 async fn import_ankiconnect(app: tauri::AppHandle, profile: String, deck: String, inspection: models::ImportInspection, mapping: models::ImportMapping) -> Result<ImportSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        state.anki_operations.with_snapshot(
+        state.anki_operations.import(
             &state.db,
-            |_| Ok(()),
-            |_| fetch_anki_import(&state, &profile, &deck, &inspection, &mapping),
-            |conn, (), snapshot| {
-                let summary = ankideck::import(
-                    conn, &profile, &deck, &snapshot.map_err(to_err)?, &inspection, &mapping,
-                ).map_err(to_err)?;
-                anki_operations::record_import_audio_pending(conn, &summary)?;
-                Ok(summary)
+            || fetch_anki_import(&state, &profile, &deck, &inspection, &mapping),
+            |conn, snapshot| {
+                ankideck::import(conn, &profile, &deck, snapshot, &inspection, &mapping)
             },
         )
     }).await.map_err(to_err)?

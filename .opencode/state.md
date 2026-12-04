@@ -4,7 +4,7 @@
   import, and linking share operation exclusion and post-fetch validation. Practice
   and Progress can read SQLite during network requests. Changing the AnkiConnect
   setting or clearing the library invalidates an in-flight snapshot. Sync and
-  mapping review record results through the same module. Windows regression coverage
+  mapping review commit library changes and their results together. Windows regression coverage
   exercises overlapping requests, settings changes, failed fetches and one scheduled
   refresh event per success. Rust tests cover offline deck selection and audio retries.
 
