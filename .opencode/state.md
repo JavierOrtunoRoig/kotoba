@@ -1,4 +1,13 @@
 # Project status
+- **Difficult words session discovery (#74):** a throwaway, in-memory prototype on
+  `prototype/74-difficult-words-session` compares extra practice with scheduled
+  review. The proposed extra-practice scheduling policy is unvalidated; a participant
+  walkthrough and product decision on eligibility, intervals, history and completion
+  remain open. No production behavior has changed.
+- **Progress and onboarding spacing (#93):** achievements and activity cards have
+  consistent separation, and the optional sample description and action are grouped
+  with clear spacing.
+
 - **AnkiConnect health (#73):** Settings shows the saved profile and deck selection,
   the last recorded successful sync, the latest attempt and actionable recovery
   guidance. Failures retain the previous success and pending work for the same
