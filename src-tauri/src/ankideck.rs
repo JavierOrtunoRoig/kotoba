@@ -2088,6 +2088,9 @@ mod tests {
         let mut settings = db::load_settings(&conn).unwrap();
         settings.ankiconnect_enabled = true;
         db::save_settings(&conn, &settings).unwrap();
+        conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_last_result', ?1)",
+            [json!({"time":"2020-01-01T00:00:00Z", "summary":{"pending":0}}).to_string()]).unwrap();
+        assert!(crate::anki_operations::last_result(&conn).unwrap().is_none());
         let database = Mutex::new(conn);
         let operations = crate::anki_operations::Operations::default();
         let clock = Cell::new(std::time::Duration::ZERO);
@@ -2127,6 +2130,8 @@ mod tests {
         assert_eq!(recovered["last_success"], recovered["time"]);
         assert!(recovered.get("error").is_none());
         operations.synchronize(&database, Some(vec![]), |selection| fetch_selection_at(selection, &url)).unwrap();
+        let changed_selection = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert!(changed_selection.get("last_success").is_none());
         assert_eq!(db::count_items(&database.lock().unwrap()).unwrap(), 0);
         let (url, server) = fake_anki(vec![json!(6), json!("Japanese"), json!(6), json!("Japanese")]);
         crate::anki_schedule_step(|| clock.get(), || { operations.synchronize(&database, None, |selection| fetch_selection_at(selection, &url)).unwrap(); }, |delay| clock.set(clock.get() + delay));
@@ -2416,6 +2421,53 @@ mod tests {
         assert_eq!(status["summary"]["audio_pending"], 2);
         server.join().unwrap();
         assert!(db::next_item(&conn, 0, false, 10, 0).unwrap().is_some());
+        drop(conn);
+
+        // Re-importing a selected deck can only report on that import, not all
+        // earlier missing audio in the connected selection.
+        let mut responses = snapshot_responses();
+        responses[3] = json!([103]);
+        responses[4] = json!([{ "cardId":103, "note":203, "deckName":"Japanese" }]);
+        responses[5] = json!([{ "noteId":203, "modelName":"Basic", "tags":[], "fields": {
+            "Front":{"value":"とり","order":0}, "Back":{"value":"bird","order":1}, "Audio":{"value":"[sound:missing.mp3]","order":2}
+        }}]);
+        let (url, server) = fake_anki(responses);
+        let mut reimport = Client::new(&url).unwrap().snapshot("Japanese", "Japanese").unwrap();
+        server.join().unwrap();
+        reimport.audio.insert(203, AudioResult::Missing);
+        let inspection = inspect(&database.lock().unwrap(), "Japanese", "Japanese", &reimport).unwrap();
+        operations.import(&database, || Ok(reimport), |conn, snapshot| {
+            import(conn, "Japanese", "Japanese", snapshot, &inspection, &mapping)
+        }).unwrap();
+        let status = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert_eq!(status["summary"]["audio_pending"], 1);
+        assert_eq!(status["unverified_audio_pending"], true);
+
+        // Adding a clean deck must not hide missing audio in the first deck.
+        let mut responses = snapshot_responses();
+        responses[2] = json!(["Japanese", "Other"]);
+        responses[3] = json!([104]);
+        responses[4] = json!([{ "cardId":104, "note":204, "deckName":"Other" }]);
+        responses[5] = json!([{ "noteId":204, "modelName":"Basic", "tags":[], "fields": {
+            "Front":{"value":"さかな","order":0}, "Back":{"value":"fish","order":1}, "Audio":{"value":"","order":2}
+        }}]);
+        let (url, server) = fake_anki(responses);
+        let second = Client::new(&url).unwrap().snapshot("Japanese", "Other").unwrap();
+        server.join().unwrap();
+        let inspection = inspect(&database.lock().unwrap(), "Japanese", "Other", &second).unwrap();
+        let added = operations.import(&database, || Ok(second), |conn, snapshot| {
+            import(conn, "Japanese", "Other", snapshot, &inspection, &mapping)
+        }).unwrap();
+        assert_eq!(added.audio_missing, 0);
+        let status = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert_eq!(status["summary"]["audio_pending"], 0);
+        assert_eq!(status["unverified_audio_pending"], true);
+        assert!(status.get("last_success").is_none());
+        operations.synchronize(&database, Some(vec!["Japanese".into()]), |_| {
+            anyhow::bail!("Cannot reach AnkiConnect")
+        }).unwrap();
+        let offline = crate::anki_operations::last_result(&database.lock().unwrap()).unwrap().unwrap();
+        assert_eq!(offline["unverified_audio_pending"], true);
     }
 
     #[test]

@@ -58,8 +58,18 @@ it('routes missing audio to retry and clears its warning after recovery', async 
   api.synchronizeAnki.mockImplementation(async () => { api.ankiLastResult.mockResolvedValue(success); return summary; });
   render(<SettingsPanel boot={boot} onChanged={vi.fn()} onToast={vi.fn()} />);
   expect(await screen.findByText(/Use Sync now to retry/)).toBeTruthy();
+  expect(screen.queryByText(/Some notes need attention/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
   await waitFor(() => expect(screen.queryByText(/Use Sync now to retry/)).toBeNull());
+});
+
+it('explains unverified audio after selection changes and clears it on a successful sync', async () => {
+  api.ankiLastResult.mockResolvedValue({ time: success.time, kind: 'import', unverified_audio_pending: true, summary });
+  api.synchronizeAnki.mockImplementation(async () => { api.ankiLastResult.mockResolvedValue(success); return summary; });
+  render(<SettingsPanel boot={boot} onChanged={vi.fn()} onToast={vi.fn()} />);
+  expect(await screen.findByText(/An earlier check found pending audio/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+  await waitFor(() => expect(screen.queryByText(/An earlier check found pending audio/)).toBeNull());
 });
 
 it('explains a wrong profile and preserves the last successful time', async () => {
@@ -76,6 +86,30 @@ it('provides a recovery action when AnkiConnect responds with an HTTP error', as
   expect(await screen.findByText(/Could not connect. Check that Anki and AnkiConnect are running/)).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Check connection' })).toBeTruthy();
 });
+
+it('does not claim that the profile changed when it cannot be identified', async () => {
+  api.ankiLastResult.mockResolvedValue({ ...success, successful_sync: undefined, error: 'Cannot identify the active Anki profile' });
+  render(<SettingsPanel boot={boot} onChanged={vi.fn()} onToast={vi.fn()} />);
+  expect(await screen.findByText(/Cannot identify the active Anki profile/)).toBeTruthy();
+  expect(screen.queryByText(/The active Anki profile has changed/)).toBeNull();
+  expect(screen.getByText(/Check the connection and try again/)).toBeTruthy();
+});
+
+it('clears a manual error when a later scheduled sync succeeds', async () => {
+  api.ankiLastResult.mockResolvedValue(success);
+  api.synchronizeAnki.mockImplementation(async () => {
+    api.ankiLastResult.mockResolvedValue({ ...success, time: '2026-01-03T10:00:00Z', successful_sync: undefined, error: 'Cannot reach AnkiConnect' });
+    throw new Error('Cannot reach AnkiConnect');
+  });
+  render(<SettingsPanel boot={boot} onChanged={vi.fn()} onToast={vi.fn()} />);
+  await screen.findByText(/Sync succeeded/);
+  fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+  await screen.findByText(/Could not connect. Check that Anki/);
+  api.ankiLastResult.mockResolvedValue({ ...success, time: '2026-01-04T10:00:00Z', last_success: '2026-01-04T10:00:00Z' });
+  await waitFor(() => expect(screen.getByText(/Sync succeeded/)).toBeTruthy(), { timeout: 7000 });
+  expect(screen.queryByText(/Cannot reach AnkiConnect/)).toBeNull();
+  expect(screen.queryByText(/Could not connect. Check that Anki/)).toBeNull();
+}, 10000);
 
 it('does not present an import result as a successful sync', async () => {
   api.ankiLastResult.mockResolvedValue({ time: success.time, kind: 'import', summary: { ...summary, pending: 1, audio_pending: 1 } });

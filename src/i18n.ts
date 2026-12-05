@@ -21,6 +21,8 @@ const en: Dict = {
   "Usa Sincronizar ahora para reintentar.": "Use Sync now to retry.",
   "Elige una fuente en Conflictos de fuentes.": "Choose a source under Source conflicts.",
   "Comprueba la conexión y vuelve a intentarlo.": "Check the connection and try again.",
+  "Había audio pendiente en una comprobación anterior. Sincroniza ahora para comprobar esta selección.": "An earlier check found pending audio. Sync now to check this selection.",
+  "Había notas pendientes en una comprobación anterior. Sincroniza ahora para comprobar esta selección.": "An earlier check found pending notes. Sync now to check this selection.",
 
   "No hay palabras disponibles con los ajustes actuales.": "No words are available with the current settings.",
   "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "New words per day is set to 0. Change this setting to introduce new words.",
@@ -520,6 +522,8 @@ const ja: Dict = {
   "Usa Sincronizar ahora para reintentar.": "「今すぐ同期」で再試行してください。",
   "Elige una fuente en Conflictos de fuentes.": "ソースの競合でソースを選択してください。",
   "Comprueba la conexión y vuelve a intentarlo.": "接続を確認して、もう一度お試しください。",
+  "Había audio pendiente en una comprobación anterior. Sincroniza ahora para comprobar esta selección.": "以前の確認では保留中の音声がありました。今すぐ同期して現在の選択を確認してください。",
+  "Había notas pendientes en una comprobación anterior. Sincroniza ahora para comprobar esta selección.": "以前の確認では保留中のノートがありました。今すぐ同期して現在の選択を確認してください。",
 
   "No hay palabras disponibles con los ajustes actuales.": "現在の設定では利用できる単語がありません。",
   "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "一日の新しい単語数が0です。設定を変更してください。",

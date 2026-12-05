@@ -3,6 +3,8 @@
   the last recorded successful sync, the latest attempt and actionable recovery
   guidance. Failures retain the previous success and pending work for the same
   selection; unscoped historical results are not attributed to the current selection.
+  After a selection change or partial import, earlier unresolved work is flagged
+  for rechecking without guessing per-deck counts.
   Simulated AnkiConnect and interface tests cover offline and profile failures,
   recovery, mapping review, source choice and audio retry.
 
