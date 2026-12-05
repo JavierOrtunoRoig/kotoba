@@ -204,6 +204,27 @@ Common commands, from the repository root:
 | `cd src-tauri; cargo test --lib` | Backend unit tests |
 | `npm run test:e2e:windows` | Windows desktop import, practice and persistence E2E |
 
+Development builds use their own persistent profile (`%APPDATA%\com.kotoba.app.dev`)
+and WebView storage (`%LOCALAPPDATA%\com.kotoba.app.dev`). Installed production
+continues using `com.kotoba.app`; the profiles and single-instance locks are separate.
+Development has a separate autostart entry and cannot install production updates.
+
+To start with a clean development profile on Windows, first exit all development
+instances, then rename (rather than delete) both development directories before
+running `npm run tauri dev`. For example, in PowerShell:
+
+```powershell
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$devData = Join-Path $env:APPDATA 'com.kotoba.app.dev'
+$devWebView = Join-Path $env:LOCALAPPDATA 'com.kotoba.app.dev'
+if (Test-Path -LiteralPath $devData) { Rename-Item -LiteralPath $devData -NewName "com.kotoba.app.dev.$stamp" }
+if (Test-Path -LiteralPath $devWebView) { Rename-Item -LiteralPath $devWebView -NewName "com.kotoba.app.dev.$stamp" }
+npm run tauri dev
+```
+
+The renamed directories can be restored after exiting development. Do not rename or
+remove `com.kotoba.app`: that is the installed production profile.
+
 The desktop E2E command builds a dedicated test binary and uses WebdriverIO's
 embedded Tauri driver. It requires the normal Windows Tauri build prerequisites.
 It starts two separate app processes with an isolated temporary profile and

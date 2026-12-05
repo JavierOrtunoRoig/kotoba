@@ -111,7 +111,7 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
         item_count,
         settings,
         stats,
-        dev_build: cfg!(debug_assertions),
+        dev_build: cfg!(dev),
     })
 }
 
@@ -1079,6 +1079,14 @@ fn open_logs(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// Keep release and the explicitly configured E2E identity unchanged. The Tauri
+// identifier scopes app data, WebView storage, logs and single-instance IPC.
+fn configure_profile(config: &mut tauri::Config, development: bool) {
+    if development {
+        config.identifier = "com.kotoba.app.dev".into();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(feature = "tauri-plugin-wdio-webdriver")]
@@ -1095,7 +1103,6 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -1105,14 +1112,25 @@ pub fn run() {
                 .level(log::LevelFilter::Info)
                 .build(),
         );
+    // A development binary must not install a production update.
+    let builder = if cfg!(dev) {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    };
     #[cfg(feature = "tauri-plugin-wdio-webdriver")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     #[cfg(feature = "tauri-plugin-wdio")]
     let builder = builder.plugin(tauri_plugin_wdio::init());
-    builder.plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
+    // Autostart uses the package name rather than the Tauri identifier.
+    let autostart = if cfg!(all(dev, not(feature = "tauri-plugin-wdio-webdriver"))) {
+        tauri_plugin_autostart::Builder::new().app_name("kotoba-dev").build()
+    } else if cfg!(feature = "tauri-plugin-wdio-webdriver") {
+        tauri_plugin_autostart::Builder::new().app_name("kotoba-e2e").build()
+    } else {
+        tauri_plugin_autostart::Builder::new().build()
+    };
+    builder.plugin(autostart)
         .setup(|app| {
             #[cfg(feature = "tauri-plugin-wdio-webdriver")]
             let data_dir = PathBuf::from(std::env::var("KOTOBA_E2E_PROFILE")?);
@@ -1226,7 +1244,11 @@ pub fn run() {
             show_main_window,
             open_logs,
         ])
-        .run(tauri::generate_context!())
+        .run({
+            let mut context = tauri::generate_context!();
+            configure_profile(context.config_mut(), cfg!(all(dev, not(feature = "tauri-plugin-wdio-webdriver"))));
+            context
+        })
         .expect("error while running tauri application");
 }
 
@@ -1248,6 +1270,44 @@ mod tests {
     }
     use super::*;
     use std::fs;
+
+    #[test]
+    fn development_profile_has_its_own_identity_without_changing_production_or_e2e() {
+        let mut production = tauri::Config::default();
+        production.identifier = "com.kotoba.app".into();
+        let mut development = production.clone();
+        let mut e2e = production.clone();
+        e2e.identifier = "com.kotoba.e2e".into();
+        configure_profile(&mut production, false);
+        configure_profile(&mut development, true);
+        configure_profile(&mut e2e, false);
+        assert_eq!(production.identifier, "com.kotoba.app");
+        assert_eq!(development.identifier, "com.kotoba.app.dev");
+        assert_eq!(e2e.identifier, "com.kotoba.e2e");
+    }
+
+    #[test]
+    fn profile_data_survives_changes_and_reset_in_the_other_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let mut production_config = tauri::Config::default();
+        production_config.identifier = "com.kotoba.app".into();
+        let mut development_config = production_config.clone();
+        configure_profile(&mut development_config, true);
+        let production_dir = root.path().join(&production_config.identifier);
+        let development_dir = root.path().join(&development_config.identifier);
+        let production = library_fixture(&production_dir, "production", 17, b"production audio");
+        fs::create_dir_all(&development_dir).unwrap();
+        let empty = db::open(&development_dir.join("kotoba.sqlite3")).unwrap();
+        assert_eq!(db::count_items(&empty).unwrap(), 0);
+        drop(empty);
+        let mut development = library_fixture(&development_dir, "development", 9, b"development audio");
+        db::reset_progress(&development).unwrap();
+        db::clear_library(&mut development).unwrap();
+        assert_library(&production, &production_dir, "production", 17, b"production audio");
+        production.execute("UPDATE items SET reading = 'updated' WHERE id = 1", []).unwrap();
+        assert_eq!(db::count_items(&development).unwrap(), 0);
+        assert_eq!(fs::read(development_dir.join("media/audio.mp3")).unwrap(), b"development audio");
+    }
 
     #[test]
     fn alternates_against_the_last_direction() {
