@@ -162,14 +162,14 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     setBusy(true);
     setAnkiMessage("");
     try {
-      const result = await api.synchronizeAnki();
+      await api.synchronizeAnki();
       setAnkiConflicts(await api.ankiConflicts());
       setAnkiCollisions(await api.ankiCollisions());
-      setAnkiMessage([t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result), result.audio_pending ? t("No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.", { count: result.audio_pending }) : "", result.audio_conflicts ? t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: result.audio_conflicts }) : ""].filter(Boolean).join(" "));
       await onChanged();
     } catch (error) {
       setAnkiMessage(String(error));
     } finally {
+      void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined);
       setBusy(false);
     }
   }
@@ -181,6 +181,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     try {
       await api.setAnkiDecks(checked ? [...selected, deck] : selected.filter((name) => name !== deck));
       setSavedAnki(await api.ankiSelection());
+      setAnkiLastResult(await api.ankiLastResult());
       await onChanged();
     } catch (error) { setAnkiMessage(String(error)); }
     finally { setBusy(false); }
@@ -342,15 +343,15 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     if (reviewingAnkiMappings && inspection) {
       setBusy(true);
       try {
-        const result = await api.reviewAnkiMappings(inspection, mapping);
+        await api.reviewAnkiMappings(inspection, mapping);
         setAnkiLastResult(await api.ankiLastResult());
-        setAnkiMessage(t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", result));
+        setAnkiMessage("");
         setInspection(null);
         setReviewingAnkiMappings(false);
         setAnkiInspection(false);
         setAnkiConflicts(await api.ankiConflicts());
         await onChanged();
-      } catch (error) { setAnkiMessage(String(error)); }
+      } catch (error) { setAnkiMessage(String(error)); void api.ankiLastResult().then(setAnkiLastResult).catch(() => undefined); }
       finally { setBusy(false); }
       return;
     }
@@ -372,9 +373,10 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         }
         const summary = await api.importAnkiDeck(ankiProfile, ankiDeck, inspection, mapping);
         setSavedAnki(await api.ankiSelection());
+        setAnkiLastResult(await api.ankiLastResult());
         const warnings = summary.warnings.flatMap((warning) => {
           if (warning === "Existing or ambiguous words were skipped. Linking them requires the replacement flow.") return [];
-          if (warning === "Some audio could not be retrieved; it will be retried during synchronization.") return [t("No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.")];
+          if (warning === "Some audio could not be retrieved; it will be retried during synchronization.") return [];
           const missing = /^(\d+) notes were skipped because they have no reading or meaning\.$/.exec(warning);
           return [missing ? t("Se omitieron {count} notas sin lectura o significado.", { count: missing[1] }) : warning];
         });
@@ -423,8 +425,9 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     try {
       const summary = await api.replaceAnkiImport(ankiProfile, ankiDeck, replacement.inspection, replacement.mapping, replacement.matches, choices.filter((choice) => choice !== null));
       setSavedAnki(await api.ankiSelection());
+      setAnkiLastResult(await api.ankiLastResult());
       setReplacement(null);
-      setAnkiMessage([t("Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.", { count: summary.items_merged }), summary.audio_missing ? t("No se pudo recuperar parte del audio; se volverá a intentar en la próxima sincronización.") : "", summary.audio_conflicts ? t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: summary.audio_conflicts }) : ""].filter(Boolean).join(" "));
+      setAnkiMessage(t("Mazo vinculado. Se omitieron {count} coincidencias existentes; las palabras conservadas no se vincularon automáticamente.", { count: summary.items_merged }));
       await onChanged();
     } catch (error) { setAnkiMessage(String(error)); }
     finally { setBusy(false); }
@@ -555,7 +558,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         </div>
         <div className="field">
           <div role="status">{connection ?? (boot.settings.ankiconnect_enabled && ankiLastResult
-            ? (ankiLastResult.error ? t("Último intento: conexión no disponible o sincronización pausada.") : t("Último intento: conectado."))
+            ? (ankiLastResult.error ? t("Último intento: conexión no disponible o sincronización pausada.") : ankiLastResult.successful_sync ? t("Último intento: conectado.") : t("Estado de conexión desconocido."))
             : t("Estado de conexión desconocido."))}</div>
           <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || checkingConnection || !!replacement} onClick={() => void chooseAnkiProfile()}>{t("Comprobar conexión")}</button>
         </div>
@@ -569,10 +572,24 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
         {savedAnki && (savedAnki.known_decks ?? savedAnki.decks ?? [savedAnki.deck]).map((deck) => <label key={deck} className="field">
           <input type="checkbox" checked={(savedAnki.decks ?? [savedAnki.deck]).includes(deck)} disabled={busy || !boot.settings.ankiconnect_enabled} onChange={(event) => void toggleAnkiDeck(deck, event.currentTarget.checked)} /> {deck}
         </label>)}
-        {ankiLastResult && <p role="status" className="muted small">
-          {new Date(ankiLastResult.time).toLocaleString(settings.language)}: {ankiLastResult.error ?? (ankiLastResult.summary && t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary))}{!!ankiLastResult.summary?.audio_pending && <> {t("No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.", { count: ankiLastResult.summary.audio_pending })}</>}{!!ankiLastResult.summary?.audio_conflicts && <> {t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: ankiLastResult.summary.audio_conflicts })}</>}
-        </p>}
-        {!!ankiLastResult?.summary?.pending && <p className="muted small">{t("Hay notas pendientes. Revisa los mapeos y los conflictos antes de sincronizar de nuevo.")}</p>}
+        {savedAnki && <div role="status" className="muted small">
+          <p>{ankiLastResult?.last_success
+            ? t("Última sincronización correcta: {time}", { time: new Date(ankiLastResult.last_success).toLocaleString(settings.language) })
+            : t("No consta ninguna sincronización correcta para esta selección.")}</p>
+          {ankiLastResult?.kind !== "import" && ankiLastResult?.time && <p>
+            {t("Último intento: {time}", { time: new Date(ankiLastResult.time).toLocaleString(settings.language) })}: {ankiLastResult.error
+              ? ankiLastResult.error.includes("active Anki profile")
+                ? t("El perfil activo de Anki ha cambiado. Abre el perfil guardado y comprueba la conexión.")
+                : ankiLastResult.error.startsWith("Cannot reach AnkiConnect") || ankiLastResult.error.includes("AnkiConnect HTTP error")
+                  ? t("No se pudo conectar. Comprueba que Anki y AnkiConnect estén abiertos y vuelve a intentarlo.")
+                  : <>{ankiLastResult.error} {t("Comprueba la conexión y vuelve a intentarlo.")}</>
+              : ankiLastResult.successful_sync ? t("Sincronización correcta.") : t("Resultado histórico disponible; no se conoce su tipo.")}
+          </p>}
+          {ankiLastResult?.successful_sync && !ankiLastResult.error && !ankiLastResult.summary_from_import && ankiLastResult.summary && <p>{t("Sincronización: {added} añadidas, {updated} actualizadas, {retired} retiradas, {pending} pendientes.", ankiLastResult.summary)}</p>}
+          {!!ankiLastResult?.summary?.audio_pending && <p>{t("No se pudo recuperar el audio de {count} notas; se volverá a intentar en la próxima sincronización.", { count: ankiLastResult.summary.audio_pending })} {t("Usa Sincronizar ahora para reintentar.")}</p>}
+          {!!ankiLastResult?.summary?.audio_conflicts && <p>{t("Hay {count} palabras con audio distinto entre fuentes activas.", { count: ankiLastResult.summary.audio_conflicts })} {t("Elige una fuente en Conflictos de fuentes.")}</p>}
+          {!!ankiLastResult?.summary?.pending && <p>{t("Hay notas pendientes. Revisa los mapeos y los conflictos antes de sincronizar de nuevo.")}</p>}
+        </div>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={() => void synchronizeAnki()}>{t("Sincronizar ahora")}</button>}
         {savedAnki && <button type="button" disabled={!settings.ankiconnect_enabled || !boot.settings.ankiconnect_enabled || busy} onClick={(event) => {
           mappingTrigger.current = event.currentTarget;

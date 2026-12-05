@@ -12,6 +12,16 @@ export const LANGUAGES: { id: Language; label: string }[] = [
 ];
 
 const en: Dict = {
+  "Última sincronización correcta: {time}": "Last successful sync: {time}",
+  "No consta ninguna sincronización correcta para esta selección.": "No successful sync is recorded for this selection.",
+  "Último intento: {time}": "Last attempt: {time}",
+  "El perfil activo de Anki ha cambiado. Abre el perfil guardado y comprueba la conexión.": "The active Anki profile has changed. Open the saved profile and check the connection.",
+  "Sincronización correcta.": "Sync succeeded.",
+  "Resultado histórico disponible; no se conoce su tipo.": "A historical result is available; its type is unknown.",
+  "Usa Sincronizar ahora para reintentar.": "Use Sync now to retry.",
+  "Elige una fuente en Conflictos de fuentes.": "Choose a source under Source conflicts.",
+  "Comprueba la conexión y vuelve a intentarlo.": "Check the connection and try again.",
+
   "No hay palabras disponibles con los ajustes actuales.": "No words are available with the current settings.",
   "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "New words per day is set to 0. Change this setting to introduce new words.",
   "Has alcanzado el límite de palabras nuevas de hoy. Habrá más disponibles mañana.": "You have reached today's new word limit. More will be available tomorrow.",
@@ -501,6 +511,16 @@ const en: Dict = {
 };
 
 const ja: Dict = {
+  "Última sincronización correcta: {time}": "最後に成功した同期: {time}",
+  "No consta ninguna sincronización correcta para esta selección.": "この選択について、成功した同期の記録はありません。",
+  "Último intento: {time}": "最後の試行: {time}",
+  "El perfil activo de Anki ha cambiado. Abre el perfil guardado y comprueba la conexión.": "Ankiのプロファイルが変わりました。保存されたプロファイルを開き、接続を確認してください。",
+  "Sincronización correcta.": "同期に成功しました。",
+  "Resultado histórico disponible; no se conoce su tipo.": "過去の結果がありますが、種類は不明です。",
+  "Usa Sincronizar ahora para reintentar.": "「今すぐ同期」で再試行してください。",
+  "Elige una fuente en Conflictos de fuentes.": "ソースの競合でソースを選択してください。",
+  "Comprueba la conexión y vuelve a intentarlo.": "接続を確認して、もう一度お試しください。",
+
   "No hay palabras disponibles con los ajustes actuales.": "現在の設定では利用できる単語がありません。",
   "Nuevas por día está en 0. Cambia este ajuste para introducir palabras nuevas.": "一日の新しい単語数が0です。設定を変更してください。",
   "Has alcanzado el límite de palabras nuevas de hoy. Habrá más disponibles mañana.": "今日の新しい単語の上限に達しました。明日また学習できます。",

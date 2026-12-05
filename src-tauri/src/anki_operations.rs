@@ -152,7 +152,7 @@ impl Operations {
                         }
                     }
                     .map_err(to_err)?;
-                    save_result(&tx, json!({ "summary": summary })).map_err(to_err)?;
+                    save_result(&tx, json!({ "summary": summary, "successful_sync": true })).map_err(to_err)?;
                     tx.commit().map_err(to_err)?;
                     Ok(summary)
                 }
@@ -168,9 +168,7 @@ impl Operations {
                         tx.commit().map_err(to_err)?;
                         return Ok(summary);
                     }
-                    if matches!(write, ConnectedWrite::Sync(_)) {
-                        save_result(conn, json!({ "error": message })).map_err(to_err)?;
-                    }
+                    save_result(conn, json!({ "error": message })).map_err(to_err)?;
                     Err(message)
                 }
             },
@@ -180,6 +178,40 @@ impl Operations {
 
 fn save_result(conn: &Connection, mut result: Value) -> rusqlite::Result<()> {
     result["time"] = json!(chrono::Utc::now().to_rfc3339());
+    let selection = selection_identity(conn);
+    if let Some(selection) = &selection {
+        result["selection"] = selection.clone();
+    }
+    let previous: Option<String> = conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1", [LAST_RESULT], |row| row.get(0),
+    ).optional()?;
+    let previous = previous.and_then(|value| serde_json::from_str::<Value>(&value).ok());
+    if result["successful_sync"] == true {
+        result["last_success"] = result["time"].clone();
+    } else if let Some(previous) = previous.filter(|previous| {
+        previous.get("selection") == selection.as_ref()
+    }) {
+        if let Some(last_success) = previous.get("last_success") {
+            result["last_success"] = last_success.clone();
+        }
+        if result.get("error").is_some() {
+            if let Some(summary) = previous.get("summary") {
+                result["summary"] = summary.clone();
+            }
+            if previous["summary_from_import"] == true || previous["kind"] == "import" {
+                result["summary_from_import"] = json!(true);
+            }
+        }
+        if result["kind"] == "import" && previous["kind"] != "import" {
+            for key in ["time", "error", "successful_sync"] {
+                if let Some(value) = previous.get(key) {
+                    result[key] = value.clone();
+                }
+            }
+            result.as_object_mut().unwrap().remove("kind");
+            result["summary_from_import"] = json!(true);
+        }
+    }
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -197,20 +229,80 @@ pub(crate) fn last_result(conn: &Connection) -> Result<Option<Value>, String> {
         )
         .optional()
         .map_err(to_err)?;
-    value
+    let result: Option<Value> = value
         .map(|value| serde_json::from_str(&value).map_err(to_err))
-        .transpose()
+        .transpose()?;
+    Ok(result.filter(|result| result.get("selection") == selection_identity(conn).as_ref()))
+}
+
+fn selection_identity(conn: &Connection) -> Option<Value> {
+    let selection = ankideck::load_selection(conn).ok().flatten()?;
+    let mut decks = selection.selected_decks();
+    decks.sort();
+    Some(json!({"profile": selection.profile, "decks": decks}))
 }
 
 fn record_import_audio_pending(conn: &Connection, summary: &ImportSummary) -> Result<(), String> {
     if summary.audio_missing > 0 || summary.audio_conflicts > 0 {
         let conflicts = ankideck::pending_conflict_notes(conn).map_err(to_err)?;
         let collisions = ankideck::list_collisions(conn).map_err(to_err)?.len() as i64;
-        save_result(conn, json!({ "summary": {
+        save_result(conn, json!({ "kind": "import", "summary": {
             "added": summary.items_inserted, "updated": 0, "retired": 0,
             "pending": summary.audio_missing + conflicts + collisions, "audio_pending": summary.audio_missing,
             "audio_conflicts": summary.audio_conflicts, "conflicts_pending": conflicts, "collisions_pending": collisions
         }})).map_err(to_err)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn failed_attempt_preserves_last_success_and_pending_work() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::migrate(&mut conn).unwrap();
+        save_result(&conn, json!({"summary": {"pending": 1, "audio_pending": 1}, "successful_sync": true})).unwrap();
+        let successful = last_result(&conn).unwrap().unwrap();
+        save_result(&conn, json!({"error": "Cannot reach AnkiConnect"})).unwrap();
+        let failed = last_result(&conn).unwrap().unwrap();
+        assert_eq!(failed["last_success"], successful["time"]);
+        assert_eq!(failed["summary"]["audio_pending"], 1);
+        assert_eq!(failed["error"], "Cannot reach AnkiConnect");
+    }
+
+    #[test]
+    fn import_pending_audio_does_not_replace_the_last_attempt() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::migrate(&mut conn).unwrap();
+        save_result(&conn, json!({"summary": {"pending": 0}, "successful_sync": true})).unwrap();
+        save_result(&conn, json!({"error": "Cannot reach AnkiConnect"})).unwrap();
+        let before = last_result(&conn).unwrap().unwrap();
+        save_result(&conn, json!({"kind": "import", "summary": {"pending": 1, "audio_pending": 1}})).unwrap();
+        let after = last_result(&conn).unwrap().unwrap();
+        assert_eq!(after["time"], before["time"]);
+        assert_eq!(after["error"], before["error"]);
+        assert_eq!(after["last_success"], before["last_success"]);
+        assert_eq!(after["summary"]["audio_pending"], 1);
+    }
+
+    #[test]
+    fn selection_changes_and_unscoped_history_do_not_claim_a_success() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        db::migrate(&mut conn).unwrap();
+        let set_selection = |deck: &str| {
+            let selection = json!({"profile":"Japanese", "deck":deck, "decks":[deck], "types":[]});
+            conn.execute("INSERT INTO settings (key, value) VALUES ('ankiconnect_import', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [selection.to_string()]).unwrap();
+        };
+        set_selection("One");
+        conn.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", [LAST_RESULT, &json!({"time":"2020-01-01T00:00:00Z", "summary":{"pending":0}}).to_string()]).unwrap();
+        assert!(last_result(&conn).unwrap().is_none());
+        save_result(&conn, json!({"summary": {"pending": 0}, "successful_sync": true})).unwrap();
+        assert!(last_result(&conn).unwrap().unwrap().get("last_success").is_some());
+        set_selection("Two");
+        assert!(last_result(&conn).unwrap().is_none());
+        save_result(&conn, json!({"error":"Cannot reach AnkiConnect"})).unwrap();
+        assert!(last_result(&conn).unwrap().unwrap().get("last_success").is_none());
+    }
 }
