@@ -1,9 +1,9 @@
 # Project status
 - **Difficult words session discovery (#74):** a throwaway, in-memory prototype on
   `prototype/74-difficult-words-session` compares extra practice with scheduled
-  review. The proposed extra-practice scheduling policy is unvalidated; a participant
-  walkthrough and product decision on eligibility, intervals, history and completion
-  remain open. No production behavior has changed.
+  review. A participant compared both paths and selected due difficult words only, a one-day
+  extension on correct answers, no change on incorrect answers and no extra-practice
+  history. Exiting retains changes already applied; no production change is proposed. No production behavior has changed.
 - **Progress and onboarding spacing (#93):** achievements and activity cards have
   consistent separation, and the optional sample description and action are grouped
   with clear spacing.
