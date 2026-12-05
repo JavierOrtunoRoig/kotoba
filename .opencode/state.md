@@ -1,4 +1,8 @@
 # Project status
+- **Progress and onboarding spacing (#93):** achievements and activity cards have
+  consistent separation, and the optional sample description and action are grouped
+  with clear spacing.
+
 - **Difficult words session discovery (#74):** a throwaway, in-memory prototype on
   `prototype/74-difficult-words-session` compares extra practice with scheduled
   review. The proposed extra-practice scheduling policy is unvalidated; a participant
