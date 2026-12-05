@@ -1,4 +1,9 @@
 # Project status
+- **Development profile isolation (#95):** development uses a distinct Tauri identity,
+  app data, WebView storage, instance lock and autostart entry. Production retains its
+  existing identity; E2E retains its explicit profile. Manual clean-profile TXT import
+  verification remains pending.
+
 - **Progress and onboarding spacing (#93):** achievements and activity cards have
   consistent separation, and the optional sample description and action are grouped
   with clear spacing.
