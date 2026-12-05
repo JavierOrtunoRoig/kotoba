@@ -137,10 +137,12 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
               )}
             </p>
 
-            <p className="sub">{t("Prueba opcional: 10 palabras japonesas incluidas, sin conexión ni Anki.")}</p>
-            <button type="button" className="primary" disabled={busy} onClick={() => void startSample()}>
-              {t("Probar muestra gratuita")}
-            </button>
+            <div className="sample-option">
+              <p className="sub">{t("Prueba opcional: 10 palabras japonesas incluidas, sin conexión ni Anki.")}</p>
+              <button type="button" className="primary" disabled={busy} onClick={() => void startSample()}>
+                {t("Probar muestra gratuita")}
+              </button>
+            </div>
 
             <button
               type="button"
