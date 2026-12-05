@@ -1,4 +1,13 @@
 # Project status
+- **AnkiConnect health (#73):** Settings shows the saved profile and deck selection,
+  the last recorded successful sync, the latest attempt and actionable recovery
+  guidance. Failures retain the previous success and pending work for the same
+  selection; unscoped historical results are not attributed to the current selection.
+  After a selection change or partial import, earlier unresolved work is flagged
+  for rechecking without guessing per-deck counts.
+  Simulated AnkiConnect and interface tests cover offline and profile failures,
+  recovery, mapping review, source choice and audio retry.
+
 - **Offline sample onboarding (#72):** first-run users can opt into ten bundled
   Japanese words without an Anki deck. Sample activation is transactional and
   repeatable, preserving review history; file import, AnkiConnect and restore remain available.

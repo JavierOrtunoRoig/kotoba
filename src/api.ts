@@ -282,7 +282,7 @@ export const api = {
   activateSample: () => invoke<void>("activate_sample"),
   checkAnkiConnect: () => invoke<{ profile: string | null }>("check_ankiconnect"),
   ankiSelection: () => invoke<AnkiConnectSelection | null>("ankiconnect_selection"),
-  ankiLastResult: () => invoke<{ time: string; error?: string; summary?: { added: number; updated: number; retired: number; pending: number; audio_pending?: number; audio_conflicts?: number } } | null>("ankiconnect_last_result"),
+  ankiLastResult: () => invoke<{ time: string; error?: string; last_success?: string; successful_sync?: boolean; kind?: string; summary_from_import?: boolean; unverified_audio_pending?: boolean; unverified_pending?: boolean; summary?: { added: number; updated: number; retired: number; pending: number; audio_pending?: number; audio_conflicts?: number; conflicts_pending?: number; collisions_pending?: number } } | null>("ankiconnect_last_result"),
   ankiDecks: (profile: string) => invoke<string[]>("ankiconnect_decks", { profile }),
   inspectAnkiDeck: (profile: string, deck: string) =>
     invoke<ImportInspection>("inspect_ankiconnect", { profile, deck }),
