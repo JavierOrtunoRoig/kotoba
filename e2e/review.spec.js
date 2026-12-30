@@ -53,6 +53,10 @@ describe('desktop review persistence', () => {
         await command('Input.dispatchKeyEvent', { ...params, type: 'keyDown' });
         await command('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
       };
+      const pressEnter = async () => {
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' });
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      };
       const focus = () => browser.execute(() => ({ label: document.activeElement.getAttribute('aria-label'), text: document.activeElement.textContent.trim(), inside: !!document.activeElement.closest('[role="dialog"]') }));
       assert.equal((await focus()).label, 'Cancelar');
       await key('Tab', 9);
@@ -63,7 +67,7 @@ describe('desktop review persistence', () => {
       }
       await key('Tab', 9);
       assert.equal((await focus()).text, 'Campos avanzados (opcionales)');
-      await key('Enter', 13);
+      await pressEnter();
       for (const label of ['Glosa de kanji', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
         await key('Tab', 9);
         assert.deepEqual([(await focus()).label, (await focus()).inside], [label, true]);
@@ -103,8 +107,7 @@ describe('desktop review persistence', () => {
       assert.deepEqual(await browser.execute(() => ['Lectura', 'Kanji', 'Significado'].map(label => document.querySelector(`select[aria-label="${label}"]`).value)), ['0', '', '1']);
       for (let i = 0; i < 20 && (await focus()).text !== 'Importar mazo'; i++) await key('Tab', 9);
       assert.equal((await focus()).text, 'Importar mazo');
-      await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' });
-      await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      await pressEnter();
       socket.close();
       const start = await $('button*=Empezar a repasar');
       await start.waitForDisplayed({ timeout: 30000 });
