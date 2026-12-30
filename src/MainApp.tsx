@@ -24,6 +24,7 @@ const SKIPPED_UPDATE = "kotoba.skipped_update";
 export default function MainApp() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [view, setView] = useState<View>("practice");
+  const [dirty, setDirty] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const hasLibrary = useRef(false);
   const bootRef = useRef<Bootstrap | null>(null);
@@ -176,6 +177,20 @@ export default function MainApp() {
     );
   }
 
+  async function navigate(id: View) {
+    if (view === id) return;
+    if (view === "settings" && dirty) {
+      const discard = await ask(t("¿Descartar los cambios sin guardar y salir de Ajustes?"), {
+        kind: "warning",
+        okLabel: t("Descartar cambios"),
+        cancelLabel: t("Cancelar"),
+      });
+      if (!discard) return;
+      setDirty(false);
+    }
+    setView(id);
+  }
+
   const nav: { id: View; label: string; Icon: typeof IconPractice }[] = [
     { id: "practice", label: t("Practicar"), Icon: IconPractice },
     { id: "stats", label: t("Progreso"), Icon: IconChart },
@@ -204,7 +219,7 @@ export default function MainApp() {
               type="button"
               className={`nav-item ${view === id ? "active" : ""}`}
               aria-current={view === id ? "page" : undefined}
-              onClick={() => setView(id)}
+              onClick={() => void navigate(id)}
             >
               <Icon size={18} />
               {label}
@@ -247,6 +262,7 @@ export default function MainApp() {
           <SettingsPanel
             boot={boot}
             onChanged={refresh}
+            onDirtyChange={setDirty}
             onToast={setToast}
           />
         )}

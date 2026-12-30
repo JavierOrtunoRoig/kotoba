@@ -36,6 +36,7 @@ import {
 type Props = {
   boot: Bootstrap;
   onChanged: () => Promise<void> | void;
+  onDirtyChange?: (dirty: boolean) => void;
   onToast: (message: string) => void;
 };
 
@@ -64,7 +65,7 @@ function Toggle({
   );
 }
 
-export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
+export default function SettingsPanel({ boot, onChanged, onToast, onDirtyChange }: Props) {
   const mappingTrigger = useRef<HTMLElement | null>(null);
   const [settings, setSettings] = useState<Settings>(boot.settings);
   const [connection, setConnection] = useState<string | null>(null);
@@ -90,6 +91,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
   const [updating, setUpdating] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
   const [inspection, setInspection] = useState<ImportInspection | null>(null);
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const t = useT(settings.language);
@@ -219,6 +221,8 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     JSON.stringify({ ...settings, launch_at_startup: false }) !==
     JSON.stringify({ ...boot.settings, launch_at_startup: false });
 
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
+
   useEffect(() => {
     applyAppearance(settings.theme, settings.font_scale);
   }, [settings.theme, settings.font_scale]);
@@ -332,6 +336,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     setProgress(null);
     try {
       const info = await api.inspectImport(selected);
+      setFileError(null);
       setInspection(info);
       setPendingPath(selected);
     } catch (caught) {
@@ -395,6 +400,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
     setBusy(true);
     setProgress(null);
     try {
+      setFileError(null);
       const summary = await api.importDeck(pendingPath, mapping);
       onToast(
         t("Importadas {words} palabras y {audios} audios", {
@@ -406,7 +412,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
       setPendingPath(null);
       await onChanged();
     } catch (caught) {
-      onToast(String(caught));
+      setFileError(String(caught));
     } finally {
       setBusy(false);
       setProgress(null);
@@ -1372,7 +1378,7 @@ export default function SettingsPanel({ boot, onChanged, onToast }: Props) {
           language={settings.language}
           busy={busy}
           reviewing={reviewingAnkiMappings}
-          error={ankiInspection ? ankiMessage : null}
+          error={ankiInspection ? ankiMessage : fileError}
           onCancel={() => {
             setInspection(null);
             setPendingPath(null);

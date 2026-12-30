@@ -73,7 +73,7 @@ describe('AnkiConnect manual import', () => {
     const inspect = await $('button=Revisar mapeo e importar');
     await inspect.waitForEnabled({ timeout: 10000 });
     await inspect.click();
-    const importButton = await $('button=Importar con este mapeo');
+    const importButton = await $('button=Importar mazo');
     try { await importButton.waitForEnabled({ timeout: 10000 }); }
     catch (error) { throw new Error(`${error.message}\nPage: ${await $('body').getText()}`); }
     await importButton.click();
@@ -85,7 +85,7 @@ describe('AnkiConnect manual import', () => {
       const unchanged = await browser.executeAsync(async (done) => done(await window.__TAURI__.core.invoke('ankiconnect_selection')));
       assert.equal(unchanged, null);
       await inspect.click();
-      const retryImport = await $('button=Importar con este mapeo');
+      const retryImport = await $('button=Importar mazo');
       await retryImport.waitForEnabled({ timeout: 10000 });
       await retryImport.click();
       const retryPreview = await $('[role="group"][aria-label="Revisar reemplazo del mazo"]');
