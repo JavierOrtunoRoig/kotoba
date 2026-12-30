@@ -85,7 +85,7 @@ Anki's.
 
 ### Your data
 
-- **All local**: SQLite in `%APPDATA%\com.kotoba.app`, no network, no accounts and no telemetry.
+- **Local storage**: SQLite in `%APPDATA%\com.kotoba.app`. No accounts or telemetry.
 - **Backup and restore** of the database and audio.
 - **Review history export** to CSV.
 - **File logs** with access from Settings.
@@ -273,7 +273,9 @@ To publish a version:
 
 ## Privacy
 
-- **Local data**: there are no accounts, sync or telemetry. Update checks contact GitHub Releases.
+- **Network access**: installed builds check GitHub Releases for updates on startup.
+  Optional AnkiConnect sync reads selected decks from Anki on the same computer,
+  manually or on a schedule. No account is required and kotoba sends no telemetry.
 - **No third-party content**: the deck is neither downloaded nor included; only your file is imported.
 - **Everything erasable**: from Settings you can reset progress, delete the library or restore a
   backup. You can also delete `%APPDATA%\com.kotoba.app` by hand.
@@ -287,7 +289,7 @@ To publish a version:
 - [x] New words in deck order, reviews first and daily limit.
 - [x] Manual field mapping on import.
 - [x] CI pipeline and automatic releases with MSI and NSIS.
-- [ ] Optional AnkiConnect sync.
+- [x] Optional AnkiConnect sync.
 - [ ] More decks (Genki 2) and grammar/particle content.
 - [ ] Installer code signing.
 - [ ] Verify fullscreen detection in a real game or presentation.
