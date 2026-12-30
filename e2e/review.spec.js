@@ -57,7 +57,14 @@ describe('desktop review persistence', () => {
       assert.equal((await focus()).label, 'Cancelar');
       await key('Tab', 9);
       assert.equal((await focus()).label, 'Lectura');
-      for (const label of ['Kanji', 'Significado', 'Glosa de kanji', 'Audio', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
+      for (const label of ['Significado', 'Kanji', 'Audio']) {
+        await key('Tab', 9);
+        assert.equal((await focus()).label, label);
+      }
+      await key('Tab', 9);
+      assert.equal((await focus()).text, 'Campos avanzados (opcionales)');
+      await key('Enter', 13);
+      for (const label of ['Glosa de kanji', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
         await key('Tab', 9);
         assert.deepEqual([(await focus()).label, (await focus()).inside], [label, true]);
       }
