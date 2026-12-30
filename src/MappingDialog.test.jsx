@@ -15,13 +15,13 @@ function Harness({ onImport = () => {}, busy = false }) {
     {trigger && <MappingDialog inspection={inspection} language="es" busy={busy} returnFocus={trigger} onCancel={() => setTrigger(null)} onImport={onImport} />}</>;
 }
 
-it('allows Escape whenever Cancel is available, including while busy', () => {
+it('keeps the dialog open while importing', () => {
   render(<Harness busy />);
   const trigger = screen.getByText('Open mapping');
   fireEvent.click(trigger);
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-  expect(screen.queryByRole('dialog')).toBeNull();
-  expect(document.activeElement).toBe(trigger);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(screen.getAllByText('Cancelar')[0].disabled).toBe(true);
 });
 
 it('enters the dialog, traps tab at both ends, and restores focus on Escape', () => {
@@ -68,11 +68,33 @@ it('requires reading and meaning and submits the selected mapping', () => {
   const onImport = vi.fn();
   render(<Harness onImport={onImport} />);
   fireEvent.click(screen.getByText('Open mapping'));
-  const confirm = screen.getByRole('button', { name: 'Importar con este mapeo' });
+  const confirm = screen.getByRole('button', { name: 'Importar mazo' });
   expect(confirm.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Lectura'), { target: { value: '0' } });
+  fireEvent.change(screen.getByLabelText('Significado'), { target: { value: '0' } });
+  expect(confirm.disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Significado'), { target: { value: '1' } });
   expect(confirm.disabled).toBe(false);
   fireEvent.click(confirm);
   expect(onImport).toHaveBeenCalledWith(expect.objectContaining({ txt: expect.objectContaining({ reading: 0, meaning: 1 }) }));
+});
+
+it('previews actual values and follows changes to the chosen columns', () => {
+  render(<MappingDialog language="es" inspection={{ ...inspection, sample: [['ねこ', 'gato'], ['いぬ', 'perro']], suggested: { reading: 0, meaning: 1 } }} />);
+  expect(screen.getByText('ねこ')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Siguiente ejemplo' }));
+  expect(screen.getByText('perro')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Significado'), { target: { value: '' } });
+  expect(screen.queryByText('perro')).toBeNull();
+});
+
+it('returns focus to retry after an import failure and describes the reading field', () => {
+  const props = { language: 'en', inspection: { ...inspection, suggested: { reading: 0, meaning: 1 } } };
+  const { rerender } = render(<MappingDialog {...props} />);
+  const reading = screen.getByRole('combobox', { name: 'Reading', description: /Kana pronunciation/ });
+  expect(reading).toBeTruthy();
+  rerender(<MappingDialog {...props} busy />);
+  expect(document.activeElement).toBe(screen.getByRole('dialog'));
+  rerender(<MappingDialog {...props} error="Failed" />);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Import deck' }));
 });

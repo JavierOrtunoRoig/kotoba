@@ -131,10 +131,7 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
         {!summary ? (
           <>
             <p className="sub">
-              {t(
-                "kotoba repasa por ti el vocabulario de tu mazo {deck}. Importa el archivo {format} exportado de Anki y la app extraerá las palabras y el audio.",
-                { deck: "Genki 1", format: ".apkg" },
-              )}
+              {t("Elige un mazo exportado desde Anki. Podrás revisar las palabras antes de importarlas.")}
             </p>
 
             <div className="sample-option">
@@ -181,12 +178,8 @@ export default function ImportPanel({ language, onImported, onConnectAnki }: Pro
               ) : (
                 <>
                   <IconImport size={30} />
-                  <strong>{t("Elegir archivo .apkg")}</strong>
-                  <span className="small">
-                    {t(
-                      "También acepta exports .txt de Anki (con su carpeta de audio)",
-                    )}
-                  </span>
+                  <strong>{t("Elegir archivo .apkg o .txt")}</strong>
+                  <span className="small">{t("Para un .txt con audio, ten a mano la carpeta de medios.")}</span>
                 </>
               )}
             </button>

@@ -15,6 +15,7 @@ vi.mock('./api', () => ({ api: {
   ankiSelection: vi.fn().mockResolvedValue(null), ankiLastResult: vi.fn().mockResolvedValue(null),
   ankiConflicts: vi.fn().mockResolvedValue([]), ankiCollisions: vi.fn().mockResolvedValue([]),
 } }));
+import { ask } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import MainApp from './MainApp';
 
@@ -34,7 +35,12 @@ it('previews, discards and saves appearance consistently with persisted settings
   fireEvent.change(screen.getByRole('slider', { name: 'Tamaño de la interfaz' }), { target: { value: '120' } });
   expect(appearance()).toEqual(['dark', '1.2']);
   expect([saved.theme, saved.font_scale]).toEqual(['auto', 100]);
-  fireEvent.click(screen.getByRole('button', { name: 'Practicar' }));
+  ask.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Practicar' })));
+  expect(appearance()).toEqual(['dark', '1.2']);
+  expect(screen.getByText('Hay cambios sin guardar.')).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Practicar' })));
+  expect(ask).toHaveBeenCalledTimes(2);
   expect(appearance()).toEqual(['light', '1']);
   act(() => { dark = true; listeners.forEach(fn => fn()); });
   expect(appearance()).toEqual(['dark', '1']);
@@ -46,6 +52,7 @@ it('previews, discards and saves appearance consistently with persisted settings
   await waitFor(() => expect(screen.getByText('Todo guardado.')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Practicar' }));
   expect(appearance()).toEqual(['light', '1.1']);
+  expect(ask).toHaveBeenCalledTimes(2);
   app.unmount();
   render(<MainApp />);
   await screen.findByText('Practice content');

@@ -53,11 +53,22 @@ describe('desktop review persistence', () => {
         await command('Input.dispatchKeyEvent', { ...params, type: 'keyDown' });
         await command('Input.dispatchKeyEvent', { ...params, type: 'keyUp' });
       };
+      const pressEnter = async () => {
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' });
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      };
       const focus = () => browser.execute(() => ({ label: document.activeElement.getAttribute('aria-label'), text: document.activeElement.textContent.trim(), inside: !!document.activeElement.closest('[role="dialog"]') }));
       assert.equal((await focus()).label, 'Cancelar');
       await key('Tab', 9);
       assert.equal((await focus()).label, 'Lectura');
-      for (const label of ['Kanji', 'Significado', 'Glosa de kanji', 'Audio', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
+      for (const label of ['Significado', 'Kanji', 'Audio']) {
+        await key('Tab', 9);
+        assert.equal((await focus()).label, label);
+      }
+      await key('Tab', 9);
+      assert.equal((await focus()).text, 'Campos avanzados (opcionales)');
+      await pressEnter();
+      for (const label of ['Glosa de kanji', 'UID', 'Etiquetas', 'Lección', 'Subapartado', 'Carpeta de medios']) {
         await key('Tab', 9);
         assert.deepEqual([(await focus()).label, (await focus()).inside], [label, true]);
       }
@@ -66,7 +77,7 @@ describe('desktop review persistence', () => {
       await key('Tab', 9);
       assert.equal((await focus()).text, 'Cancelar');
       await key('Tab', 9);
-      assert.equal((await focus()).text, 'Importar con este mapeo');
+      assert.equal((await focus()).text, 'Importar mazo');
       await key('Tab', 9);
       assert.equal((await focus()).label, 'Cancelar');
       await key('Tab', 9);
@@ -74,7 +85,7 @@ describe('desktop review persistence', () => {
       await key('Tab', 9, 8);
       assert.equal((await focus()).label, 'Cancelar');
       await key('Tab', 9, 8);
-      assert.equal((await focus()).text, 'Importar con este mapeo');
+      assert.equal((await focus()).text, 'Importar mazo');
       await key('Tab', 9);
       assert.equal((await focus()).label, 'Cancelar');
       await key('Escape', 27);
@@ -82,22 +93,21 @@ describe('desktop review persistence', () => {
       assert.equal(await browser.execute(() => document.activeElement.classList.contains('dropzone')), true);
       await $('.dropzone').click();
       await $('[role="dialog"]').waitForExist({ timeout: 30000 });
-      const confirm = await $('button*=Importar con este mapeo');
+      const confirm = await $('button*=Importar mazo');
       await confirm.waitForEnabled({ timeout: 30000 });
       await key('Tab', 9);
       await key('Home', 36);
       await key('ArrowDown', 40);
       await key('Tab', 9);
       await key('Home', 36);
+      await key('ArrowDown', 40);
+      await key('ArrowDown', 40);
       await key('Tab', 9);
       await key('Home', 36);
-      await key('ArrowDown', 40);
-      await key('ArrowDown', 40);
       assert.deepEqual(await browser.execute(() => ['Lectura', 'Kanji', 'Significado'].map(label => document.querySelector(`select[aria-label="${label}"]`).value)), ['0', '', '1']);
-      for (let i = 0; i < 20 && (await focus()).text !== 'Importar con este mapeo'; i++) await key('Tab', 9);
-      assert.equal((await focus()).text, 'Importar con este mapeo');
-      await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' });
-      await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      for (let i = 0; i < 20 && (await focus()).text !== 'Importar mazo'; i++) await key('Tab', 9);
+      assert.equal((await focus()).text, 'Importar mazo');
+      await pressEnter();
       socket.close();
       const start = await $('button*=Empezar a repasar');
       await start.waitForDisplayed({ timeout: 30000 });

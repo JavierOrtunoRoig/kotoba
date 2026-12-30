@@ -6,7 +6,7 @@ describe('widget scheduler refresh on Windows', () => {
     await $('.dropzone').waitForDisplayed({ timeout: 30000 });
     await browser.execute((selected) => { window.__KOTOBA_E2E_DECK = selected; }, path.resolve('e2e/widget-deck.txt'));
     await $('.dropzone').click();
-    const confirm = await $('button*=Importar con este mapeo');
+    const confirm = await $('button*=Importar mazo');
     await confirm.waitForEnabled({ timeout: 30000 });
     for (const [label, value] of [['Lectura', '0'], ['Significado', '1'], ['Kanji', '']]) {
       await browser.execute((name, choice) => {

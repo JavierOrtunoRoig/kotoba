@@ -27,6 +27,7 @@ describe('appearance persistence', () => {
     assert.deepEqual(await appearance(), [systemTheme === 'dark' ? 'light' : 'dark', '1.2']);
     let persisted = await settings();
     assert.deepEqual([persisted.theme, persisted.font_scale], ['auto', 100]);
+    await $('button=Descartar').click();
     await $('button=Practicar').click();
     assert.deepEqual(await appearance(), [systemTheme, '1']);
     persisted = await settings();

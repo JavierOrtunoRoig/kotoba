@@ -1,4 +1,6 @@
 # Project status
+- **Deck import and settings (#104):** field examples, live previews and distinct required columns guide import. Settings keep save actions visible and confirm navigation with unsaved edits.
+
 - **Progress and onboarding spacing (#93):** achievements and activity cards have
   consistent separation, and the optional sample description and action are grouped
   with clear spacing.

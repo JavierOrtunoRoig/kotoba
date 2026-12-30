@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
@@ -25,18 +25,22 @@ type Target = {
   key: keyof FieldMapping;
   label: string;
   required?: boolean;
+  hint: string;
 };
 
-const TARGETS: Target[] = [
-  { key: "reading", label: "Lectura", required: true },
-  { key: "kanji", label: "Kanji" },
-  { key: "meaning", label: "Significado", required: true },
-  { key: "gloss", label: "Glosa de kanji" },
-  { key: "audio", label: "Audio" },
-  { key: "uid", label: "UID" },
-  { key: "tags", label: "Etiquetas" },
-  { key: "lesson", label: "Lección" },
-  { key: "category", label: "Subapartado" },
+const MAIN_FIELDS: Target[] = [
+  { key: "reading", label: "Lectura", required: true, hint: "Pronunciación en kana · たべる" },
+  { key: "meaning", label: "Significado", required: true, hint: "Traducción · comer" },
+  { key: "kanji", label: "Kanji", hint: "Escritura japonesa · 食べる" },
+  { key: "audio", label: "Audio", hint: "Grabación · [sound:taberu.mp3]" },
+];
+
+const ADVANCED_FIELDS: Target[] = [
+  { key: "gloss", label: "Glosa de kanji", hint: "Significado del carácter · 食 = comida" },
+  { key: "uid", label: "UID", hint: "Identificador único de la nota" },
+  { key: "tags", label: "Etiquetas", hint: "Palabras clave · JLPT N5" },
+  { key: "lesson", label: "Lección", hint: "Unidad del curso · 3" },
+  { key: "category", label: "Subapartado", hint: "Grupo dentro de la lección · Verbos" },
 ];
 
 function emptyMapping(): FieldMapping {
@@ -58,7 +62,7 @@ function withDefaults(mapping?: FieldMapping | null): FieldMapping {
 }
 
 function isValid(mapping: FieldMapping): boolean {
-  return mapping.reading !== null && mapping.meaning !== null;
+  return mapping.reading !== null && mapping.meaning !== null && mapping.reading !== mapping.meaning;
 }
 
 function MappingSection({
@@ -78,6 +82,45 @@ function MappingSection({
   onChange: (mapping: FieldMapping) => void;
   t: ReturnType<typeof useT>;
 }) {
+  const sectionId = useId();
+  const [row, setRow] = useState(0);
+  const examples = columns.map((_, i) => sample.find(values => values[i]?.trim())?.[i]?.slice(0, 60));
+  function value(key: keyof FieldMapping) {
+    const column = mapping[key];
+    return column === null ? "" : sample[row]?.[column] ?? "";
+  }
+  function field(target: Target) {
+    return (
+      <label className="mapping-field" key={target.key}>
+        <span>
+          {t(target.label)}
+          {target.required && <strong className="required"> *</strong>}
+        </span>
+        <span id={`${sectionId}-${target.key}`} className="muted">{t(target.hint)}</span>
+        <select
+          aria-describedby={`${sectionId}-${target.key}`}
+          aria-required={target.required}
+          aria-invalid={target.required && mapping.reading !== null && mapping.reading === mapping.meaning}
+          value={mapping[target.key] ?? ""}
+          aria-label={t(target.label)}
+          onChange={(event) => {
+            const value = event.currentTarget.value;
+            onChange({
+              ...mapping,
+              [target.key]: value === "" ? null : Number(value),
+            });
+          }}
+        >
+          <option value="">{t("Sin asignar")}</option>
+          {columns.map((column, index) => (
+            <option key={`${target.key}-${index}`} value={index}>
+              {index + 1} · {column}{examples[index] && ` — ${examples[index]}`}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
   return (
     <section className="mapping-section">
       <div className="mapping-head">
@@ -87,61 +130,30 @@ function MappingSection({
         </div>
       </div>
 
-      {columns.length > 0 && (
-        <div className="mapping-preview">
-          <span className="mapping-caption">{t("Filas de ejemplo")}</span>
-          <div className="mapping-table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {columns.map((column, index) => (
-                    <th key={`${column}-${index}`}>
-                      {index + 1} · {column}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sample.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {columns.map((_, index) => (
-                      <td key={index}>{row[index] ?? ""}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+      <div className="mapping-layout">
+        <div>
+          <div className="mapping-grid">{MAIN_FIELDS.map(field)}</div>
+          <details className="mapping-more">
+            <summary>{t("Campos avanzados (opcionales)")}</summary>
+            <div className="mapping-grid">{ADVANCED_FIELDS.map(field)}</div>
+          </details>
         </div>
-      )}
-
-      <div className="mapping-grid">
-        {TARGETS.map((target) => (
-          <label className="mapping-field" key={target.key}>
-            <span>
-              {t(target.label)}
-              {target.required && <strong className="required"> *</strong>}
-            </span>
-            <select
-              value={mapping[target.key] ?? ""}
-              aria-label={t(target.label)}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                onChange({
-                  ...mapping,
-                  [target.key]: value === "" ? null : Number(value),
-                });
-              }}
-            >
-              <option value="">{t("Sin asignar")}</option>
-              {columns.map((column, index) => (
-                <option key={`${target.key}-${index}`} value={index}>
-                  {index + 1} · {column}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
+        {sample.length > 0 && (
+          <aside className="mapping-preview">
+            <span className="small muted">{t("Vista previa")} · {row + 1}/{sample.length}</span>
+            <div aria-live="polite">
+              {value("kanji") && <strong lang="ja">{value("kanji")}</strong>}
+              <div lang="ja">{value("reading") || t("Lectura")}</div>
+              <div>{value("meaning") || t("Significado")}</div>
+              {value("audio") && <small>{value("audio")}</small>}
+            </div>
+            {sample.length > 1 && (
+              <button type="button" className="ghost" onClick={() => setRow((row + 1) % sample.length)}>
+                {t("Siguiente ejemplo")}
+              </button>
+            )}
+          </aside>
+        )}
       </div>
     </section>
   );
@@ -159,6 +171,11 @@ export default function MappingDialog({
 }: Props) {
   const t = useT(language);
   const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (busy) dialogRef.current?.focus();
+    else if (document.activeElement === dialogRef.current) submitRef.current?.focus();
+  }, [busy]);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const pickerOpen = useRef(false);
   useEffect(() => {
     const previous = returnFocus ?? document.activeElement as HTMLElement | null;
@@ -184,9 +201,13 @@ export default function MappingDialog({
   const isTxt = inspection.kind === "txt";
   const valid = isTxt
     ? isValid(txtMapping)
-    : inspection.note_types.every((noteType) =>
+    : inspection.note_types.length > 0 && inspection.note_types.every((noteType) =>
         isValid(noteMappings[noteType.mid] ?? emptyMapping()),
       );
+
+  const duplicate = (isTxt ? [txtMapping] : Object.values(noteMappings)).some(
+    fields => fields.reading !== null && fields.reading === fields.meaning,
+  );
 
   const mapping: ImportMapping = isTxt
     ? {
@@ -222,9 +243,15 @@ export default function MappingDialog({
       ref={dialogRef}
       className="mapping-overlay"
       role="dialog"
+      tabIndex={-1}
+      aria-busy={busy}
       aria-modal="true"
-      aria-label={t("Mapear campos")}
+      aria-label={t("Revisar campos del mazo")}
       onKeyDown={(event) => {
+        if (busy) {
+          if (event.key === "Tab" || event.key === "Escape") event.preventDefault();
+          return;
+        }
         if (event.key === "Escape" && !pickerOpen.current) {
           event.preventDefault();
           event.stopPropagation();
@@ -232,7 +259,7 @@ export default function MappingDialog({
         }
         if (event.key !== "Tab") return;
         const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          'summary, button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ));
         const first = elements[0];
         const last = elements[elements.length - 1];
@@ -250,7 +277,7 @@ export default function MappingDialog({
         <header className="mapping-top">
           <div>
             <span className="eyebrow">{inspection.deck_name}</span>
-            <h2>{t("Mapear campos")}</h2>
+            <h2>{t("Revisar campos del mazo")}</h2>
             <p className="muted">
               {t(
                 "Asigna cada dato de kotoba a una columna del mazo. Lectura y significado son obligatorios.",
@@ -260,14 +287,14 @@ export default function MappingDialog({
           <button
             type="button"
             className="popup-close"
-            onClick={onCancel}
+            disabled={busy} onClick={onCancel}
             aria-label={t("Cancelar")}
           >
             <IconClose size={14} />
           </button>
         </header>
 
-        <div className="mapping-scroll">
+        <div className="mapping-scroll" inert={busy}>
           {isTxt ? (
             <>
               <MappingSection
@@ -340,22 +367,25 @@ export default function MappingDialog({
         </div>
 
         <footer className="mapping-actions">
-          <span className="muted small">
-            {valid
+          <span className="muted small" role="status">
+            {busy ? t(reviewing ? "Guardando…" : "Importando…") : duplicate
+              ? t("Elige columnas distintas para lectura y significado.")
+              : valid
               ? t(reviewing ? "Listo para guardar los mapeos." : "Listo para importar.")
               : t("Selecciona lectura y significado para continuar.")}
           </span>
           <div className="mapping-buttons">
-            <button type="button" className="ghost" onClick={onCancel}>
+            <button type="button" className="ghost" disabled={busy} onClick={onCancel}>
               {t("Cancelar")}
             </button>
             <button
               type="button"
               className="primary"
+              ref={submitRef}
               disabled={!valid || busy}
               onClick={() => void onImport(mapping)}
             >
-              {busy ? t(reviewing ? "Guardando…" : "Importando…") : t(reviewing ? "Guardar mapeos y sincronizar" : "Importar con este mapeo")}
+              {busy ? t(reviewing ? "Guardando…" : "Importando…") : t(reviewing ? "Guardar mapeos y sincronizar" : "Importar mazo")}
             </button>
           </div>
         </footer>
