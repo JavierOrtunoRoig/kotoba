@@ -408,6 +408,13 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
 
+    if version < 6 {
+        let tx = conn.transaction()?;
+        ensure_column(&tx, "profile", "last_reward_week", "INTEGER")?;
+        tx.pragma_update(None, "user_version", 6)?;
+        tx.commit()?;
+    }
+
     Ok(())
 }
 
@@ -590,12 +597,21 @@ pub fn maintain_streak(conn: &Connection, enabled: bool) -> Result<Option<String
 }
 
 /// Adds one completed weekly goal. Called when the threshold is crossed.
-pub fn bump_weekly_goals_done(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "UPDATE profile SET weekly_goals_done = weekly_goals_done + 1 WHERE id = 1",
-        [],
+/// None means already rewarded. Some(false) counts the goal with a full saver inventory.
+pub fn award_weekly_goal(conn: &mut Connection, week: i64) -> Result<Option<bool>> {
+    let tx = conn.transaction()?;
+    let updated = tx.execute(
+        "UPDATE profile
+         SET weekly_goals_done = weekly_goals_done + 1, last_reward_week = ?1
+         WHERE id = 1 AND (last_reward_week IS NULL OR last_reward_week < ?1)",
+        [week],
     )?;
-    Ok(())
+    if updated == 0 {
+        return Ok(None);
+    }
+    let earned = add_streak_saver(&tx)?;
+    tx.commit()?;
+    Ok(Some(earned))
 }
 
 /// Full catalog with current progress and whether it is already unlocked.
@@ -728,6 +744,11 @@ pub fn all_items(conn: &Connection) -> Result<Vec<Item>> {
 
 /// Returns the next item that is due for review.
 ///
+fn mix_new(rng: &mut impl rand::Rng, percent: i64) -> bool {
+    use rand::RngExt;
+    rng.random_range(0..100) < percent
+}
+
 /// Priority: due reviews before new words. `new_mix_percent` allows mixing in
 /// new words when there are due reviews as well. New words follow deck order:
 /// lesson, subsection and import order.
@@ -750,7 +771,7 @@ pub fn next_item(
 
     let pick_new = can_new
         && (due_reviews == 0
-            || (new_mix_percent > 0 && (rand::random::<u8>() % 100) < new_mix_percent as u8));
+            || (new_mix_percent > 0 && mix_new(&mut rand::rng(), new_mix_percent)));
 
     if pick_new {
         if let Some(item) = query_new(conn, exclude_id, include_patterns)? {
@@ -1341,7 +1362,7 @@ pub fn reset_progress(conn: &Connection) -> Result<()> {
          DELETE FROM streak_repairs;
          UPDATE profile
          SET xp_total = 0, level = 1, streak_best = 0, weekly_goals_done = 0,
-             streak_savers = 0
+             streak_savers = 0, last_reward_week = NULL
          WHERE id = 1;",
     )?;
     Ok(())
@@ -1358,7 +1379,7 @@ pub fn clear_library(conn: &mut Connection) -> Result<()> {
          DELETE FROM streak_repairs;
          UPDATE profile
          SET xp_total = 0, level = 1, streak_best = 0, weekly_goals_done = 0,
-             streak_savers = 0
+             streak_savers = 0, last_reward_week = NULL
          WHERE id = 1;",
     )?;
     Ok(())
@@ -1778,6 +1799,37 @@ mod tests {
     }
 
     #[test]
+    fn practice_mix_matches_configured_probability() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(102);
+        for percent in [0, 10, 50, 100] {
+            let count = (0..100_000).filter(|_| mix_new(&mut rng, percent)).count() as i64;
+            let tolerance = if matches!(percent, 0 | 100) { 0 } else { 1000 };
+            assert!((count - percent * 1000).abs() <= tolerance, "{percent}%: {count}");
+        }
+    }
+
+    #[test]
+    fn practice_weekly_reward_survives_restart_and_resets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let mut conn = open(&path).unwrap();
+        let week = week_start_ts();
+        assert_eq!(award_weekly_goal(&mut conn, week).unwrap(), Some(true));
+        drop(conn);
+        let mut conn = open(&path).unwrap();
+        assert_eq!(award_weekly_goal(&mut conn, week).unwrap(), None);
+        assert_eq!(weekly_goals_done(&conn).unwrap(), 1);
+        assert_eq!(streak_savers(&conn).unwrap(), 1);
+        assert_eq!(award_weekly_goal(&mut conn, week + 604800).unwrap(), Some(true));
+        assert_eq!(award_weekly_goal(&mut conn, week + 1209600).unwrap(), Some(false));
+        reset_progress(&conn).unwrap();
+        assert_eq!(award_weekly_goal(&mut conn, week + 1209600).unwrap(), Some(true));
+        clear_library(&mut conn).unwrap();
+        assert_eq!(award_weekly_goal(&mut conn, week + 1209600).unwrap(), Some(true));
+    }
+
+    #[test]
     fn caps_streak_savers() {
         let mut conn = Connection::open_in_memory().expect("db");
         migrate(&mut conn).expect("migrate");
@@ -1932,7 +1984,7 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
     }
 
     #[test]

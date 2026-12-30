@@ -477,7 +477,8 @@ fn submit_answer(
         take_challenge(&mut challenges, window.label(), item_id, &direction).ok_or("Challenge has expired")?
     };
     let settings = db::load_settings(&conn).map_err(to_err)?;
-    let week_before = db::reviews_this_week(&conn).map_err(to_err)?;
+    let week = db::week_start_ts();
+    let week_before = db::reviews_since(&conn, week).map_err(to_err)?;
 
     let correct = if direction == "jp_to_es" {
         text::check_jp_to_es(&answer, &item)
@@ -492,15 +493,12 @@ fn submit_answer(
     if let Some(day) = db::maintain_streak(&conn, settings.streak_repair).map_err(to_err)? {
         log::info!("racha reparada con salvavidas: {day}");
     }
-    let week_after = db::reviews_this_week(&conn).map_err(to_err)?;
-    let mut saver_earned = false;
-    if settings.weekly_goal > 0
-        && week_before < settings.weekly_goal
-        && week_after >= settings.weekly_goal
-    {
-        db::bump_weekly_goals_done(&conn).map_err(to_err)?;
-        saver_earned = db::add_streak_saver(&conn).map_err(to_err)?;
-    }
+    let week_after = db::reviews_since(&conn, week).map_err(to_err)?;
+    let reward = if week_before < settings.weekly_goal && week_after >= settings.weekly_goal {
+        db::award_weekly_goal(&mut conn, week).map_err(to_err)?
+    } else {
+        None
+    };
     let unlocked = db::sync_achievements(&conn, settings.lesson_mastery_percent, settings.include_patterns).map_err(to_err)?;
     drop(conn);
 
@@ -509,11 +507,7 @@ fn submit_answer(
         && !scheduler::in_dnd(&settings)
         && !(settings.suppress_fullscreen && shell::fullscreen_or_busy());
 
-    if allow_notifications
-        && settings.weekly_goal > 0
-        && week_before < settings.weekly_goal
-        && week_after >= settings.weekly_goal
-    {
+    if let Some(saver_earned) = reward.filter(|_| allow_notifications) {
         let body = i18n::weekly_body(&settings.language, week_after, saver_earned);
         shell::show_notification(
             &app,
@@ -558,7 +552,7 @@ fn submit_answer(
         level: outcome.level,
         leveled_up: outcome.leveled_up,
         unlocked,
-        saver_earned,
+        saver_earned: reward.unwrap_or(false),
     })
 }
 
@@ -582,10 +576,21 @@ fn get_audio(state: State<AppState>, item_id: i64) -> Result<Option<Vec<u8>>, St
     Ok(None)
 }
 
+fn reset_study(
+    conn: &rusqlite::Connection,
+    challenges: &mut std::collections::HashMap<String, Challenge>,
+) -> anyhow::Result<()> {
+    db::reset_progress(conn)?;
+    challenges.clear();
+    Ok(())
+}
+
 #[tauri::command]
 fn reset_progress(state: State<AppState>) -> Result<Stats, String> {
     let conn = state.db.lock().map_err(to_err)?;
-    db::reset_progress(&conn).map_err(to_err)?;
+    let mut challenges = state.challenges.lock().map_err(to_err)?;
+    reset_study(&conn, &mut challenges).map_err(to_err)?;
+    drop(challenges);
     let settings = db::load_settings(&conn).map_err(to_err)?;
     db::stats(
         &conn,
@@ -1311,6 +1316,26 @@ mod tests {
         assert_eq!(csv_escape("decir \"hola\""), "\"decir \"\"hola\"\"\"");
     }
 
+    #[test]
+    fn practice_reset_expires_all_pending_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = library_fixture(dir.path(), "word", 10, b"audio");
+        let mut pending = std::collections::HashMap::new();
+        for label in ["popup", "widget"] {
+            pending.insert(label.to_string(), Challenge {
+                item: db::item_by_id(&conn, 1).unwrap(),
+                direction: "jp_to_es".into(),
+                due_count: 0,
+                new_count: 0,
+                next_due_seconds: None,
+            });
+        }
+        reset_study(&conn, &mut pending).unwrap();
+        for label in ["popup", "widget"] {
+            assert!(take_challenge(&mut pending, label, 1, "jp_to_es").is_none());
+        }
+    }
+
     fn library_fixture(dir: &std::path::Path, word: &str, limit: i64, audio: &[u8]) -> rusqlite::Connection {
         fs::create_dir_all(dir.join("media")).unwrap();
         let conn = db::open(&dir.join("kotoba.sqlite3")).unwrap();
@@ -1385,11 +1410,12 @@ mod tests {
         let backup = dir.path().join("backup");
         let mut conn = library_fixture(&live, "live", 7, b"live");
         let old = library_fixture(&backup, "backup", 0, b"backup");
-        old.execute_batch("ALTER TABLE srs_state DROP COLUMN max_interval_minutes; PRAGMA user_version = 4;").unwrap();
+        old.execute_batch("ALTER TABLE srs_state DROP COLUMN max_interval_minutes; ALTER TABLE profile DROP COLUMN last_reward_week; PRAGMA user_version = 4;").unwrap();
         drop(old);
         restore_library(&backup, &live.join("kotoba.sqlite3"), &live.join("media"), &mut conn).unwrap();
         assert_library(&conn, &live, "backup", 0, b"backup");
-        assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 6);
+        assert_eq!(db::award_weekly_goal(&mut conn, db::week_start_ts()).unwrap(), Some(true));
     }
 
     #[test]

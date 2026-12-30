@@ -1,4 +1,9 @@
 # Project status
+
+- **Practice fixes (#102)** Weekly rewards persist across restarts and are limited
+  to one per local week. New words use the configured mix probability when both
+  queues are available. Resetting progress expires challenges in every window.
+
 - **Progress and onboarding spacing (#93):** achievements and activity cards have
   consistent separation, and the optional sample description and action are grouped
   with clear spacing.

@@ -20,7 +20,7 @@
 └─────────────────────────────┘
 ```
 
-The frontend only talks to Rust through commands. Rust checks AnkiConnect on the local loopback interface when requested, and is the only one that touches
+The frontend only talks to Rust through commands. Rust checks AnkiConnect on the local loopback interface on request or on a schedule when enabled, and is the only one that touches
 SQLite and files.
 
 ## Rust modules (`src-tauri/src/`)
@@ -105,6 +105,12 @@ items and reaches the configured threshold. The badge and lesson achievements sh
 The threshold ranges from 50% to 100%, defaults to 80% on new installs, and preserves stored
 settings. Lesson statistics retain review counts and accuracy alongside the five maturity counts.
 
+### `profile`
+
+Schema v6 adds `last_reward_week`, the Unix timestamp of local Monday midnight.
+The weekly goal counter, reward marker and any streak saver are updated together.
+Resetting progress or clearing the library clears the marker.
+
 ### `settings`
 
 `key` / `value`. All configuration is stored as JSON under the `settings` key.
@@ -161,7 +167,7 @@ Audio is extracted only once per name; repeated references count as `audio_reuse
 | `get_settings` | — | `Settings` |
 | `update_settings` | `settings` | Sanitized `Settings` |
 | `get_stats` | — | `Stats` with 14-day activity, per-lesson progress and difficult words |
-| `import_deck` | `path` | `ImportSummary` (emits `import:progress`) |
+| `import_deck` | `path`, `mapping?: ImportMapping` | `ImportSummary` (emits `import:progress`) |
 | `next_challenge` | `excludeId?` | `Challenge \| null` |
 | `submit_answer` | `itemId`, `direction`, `answer`, `latencyMs` | `AnswerResult` |
 | `get_audio` | `itemId` | `number[] \| null` (mp3 bytes) |
